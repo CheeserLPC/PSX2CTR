@@ -78,7 +78,7 @@ jobs:
             --key env:OTA_SIGNING_KEY \
             --version "${VERSION}" \
             --abi-major 1 \
-            --abi-minor 0 \
+            --abi-minor 1 \
             --3dsx build-runner/runner.3dsx \
             --3dsx-url "${BASE_URL}/runner.3dsx" \
             --cia build-runner/runner.cia \

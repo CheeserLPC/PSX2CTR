@@ -21,6 +21,11 @@
 extern Ps1RecompFunc ps1_active_recomp_lookup(uint32_t addr);
 extern void pal_ui_put_px(u8 *fb, int x, int y, u8 r, u8 g, u8 b);
 extern void pal_ui_blend_px(u8 *fb, int x, int y, u8 r, u8 g, u8 b, u8 alpha);
+extern int  pal_ui_register_widget(int x, int y, int w, int h,
+                                   void (*draw_cb)(u8 *fb, int x, int y, int w, int h, void *user_data),
+                                   void (*tap_cb)(int tx, int ty, void *user_data),
+                                   void *user_data);
+extern void pal_ui_redraw_widgets(void);
 
 Ps1GameHooks g_ps1_active_hooks;
 
@@ -98,6 +103,8 @@ static void init_runner_api(void) {
     g_runner_api.fseek                    = host_fseek;
     g_runner_api.ftell                    = host_ftell;
     g_runner_api.vsnprintf                = vsnprintf;
+    g_runner_api.ui_register_widget       = pal_ui_register_widget;
+    g_runner_api.ui_redraw_widgets        = pal_ui_redraw_widgets;
 }
 
 static void merge_hooks(Ps1GameHooks *dst, const Ps1GameHooks *src) {

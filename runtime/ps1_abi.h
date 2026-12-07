@@ -14,9 +14,9 @@ extern "C" {
 #endif
 
 #define PS1_ABI_MAJOR     1u
-#define PS1_ABI_MINOR     0u
+#define PS1_ABI_MINOR     1u
 #define PS1_MODULE_MAGIC  0x4D433250u /* "P2CM" */
-#define PS1_ABI_IMPORT_COUNT 37u
+#define PS1_ABI_IMPORT_COUNT 39u
 
 /*
  * Runner -> Payload API table passed to module->init(api).
@@ -78,6 +78,13 @@ typedef struct Ps1RunnerApi {
     int    (*fseek)(void *fp, long offset, int whence);
     long   (*ftell)(void *fp);
     int    (*vsnprintf)(char *buf, size_t size, const char *fmt, va_list ap);
+
+    /* Bottom-screen touch widgets (ABI v1.1, indices 37..38) */
+    int  (*ui_register_widget)(int x, int y, int w, int h,
+                               void (*draw_cb)(u8 *fb, int x, int y, int w, int h, void *user_data),
+                               void (*tap_cb)(int tx, int ty, void *user_data),
+                               void *user_data);
+    void (*ui_redraw_widgets)(void);
 } Ps1RunnerApi;
 
 /*
