@@ -1,0 +1,98 @@
+name: Release Universal Runner
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release semver (e.g. 0.1.0-beta)"
+        required: true
+        default: "0.1.0-beta"
+      notes:
+        description: "Short release notes"
+        required: false
+        default: "PSX2CTR Universal Runner release"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitarm:latest
+    steps:
+      - name: Checkout PSX2CTR
+        uses: actions/checkout@v4
+
+      - name: Install 3DS portlibs and packaging tools
+        run: |
+          if [ ! -f /opt/devkitpro/portlibs/3ds/lib/libcurl.a ]; then
+            dkp-pacman -Sy --noconfirm --needed 3ds-curl 3ds-mbedtls 3ds-zlib
+          fi
+          apt-get update
+          apt-get install -y --no-install-recommends python3 python3-pil curl unzip
+
+      - name: Fetch makerom and bannertool
+        run: |
+          mkdir -p tools_bin
+          curl -fSL "https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.18.4/makerom-v0.18.4-ubuntu_x86_64.zip" -o makerom.zip
+          unzip -o makerom.zip -d tools_bin
+          chmod +x tools_bin/makerom
+          curl -fSL "https://github.com/diasurgical/bannertool/releases/download/1.2.0/bannertool.zip" -o bannertool.zip
+          unzip -o bannertool.zip -d bannertool_tmp
+          cp bannertool_tmp/linux-x86_64/bannertool tools_bin/bannertool
+          chmod +x tools_bin/bannertool
+
+      - name: Build Universal Runner (.3dsx + 178MB .cia)
+        env:
+          OTA_PUBKEY: ${{ vars.OTA_PUBLIC_KEY }}
+        run: |
+          VERSION="${{ inputs.version || github.ref_name }}"
+          VERSION="${VERSION#v}"
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          TAG="${{ github.ref_name }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="v${VERSION}"
+          fi
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+
+          make -f platform/3ds/core.mk \
+            SDK_DIR=. \
+            BUILD_MODE=runner \
+            BUILD_DIR=build-runner \
+            RUNNER_VERSION="${VERSION}" \
+            OTA_DEV_PUBKEY="${OTA_PUBKEY}" \
+            MAKEROM="$(pwd)/tools_bin/makerom" \
+            BANNERTOOL="$(pwd)/tools_bin/bannertool" \
+            -j$(nproc)
+
+      - name: Sign Runner OTA manifest (Ed25519 + SHA-256)
+        env:
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+        run: |
+          BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
+          python3 tools/ota_sign.py sign-runner \
+            --key env:OTA_SIGNING_KEY \
+            --version "${VERSION}" \
+            --abi-major 1 \
+            --abi-minor 0 \
+            --3dsx build-runner/runner.3dsx \
+            --3dsx-url "${BASE_URL}/runner.3dsx" \
+            --cia build-runner/runner.cia \
+            --cia-url "${BASE_URL}/runner.cia" \
+            --notes "${{ inputs.notes || 'PSX2CTR Universal Runner release' }}" \
+            --out-dir build-runner
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: "PSX2CTR Runner v${{ env.VERSION }}"
+          files: |
+            build-runner/runner.3dsx
+            build-runner/runner.cia
+            build-runner/manifest.json
+            build-runner/manifest.sig

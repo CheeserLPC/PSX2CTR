@@ -1,0 +1,25 @@
+{
+  "game_id": "my_ps1_game",
+  "title": "My PS1 Game",
+  "exe_name": "SLUS_000.00",
+  "text_start": null,
+  "text_end": null,
+  "extra_funcs": [],
+  "discs": [
+    {
+      "disc_num": 1,
+      "title": "DISC 1",
+      "subtitle": "MAIN GAME"
+    }
+  ],
+  "overlays": {
+    "enabled": false,
+    "entry_mode": "generic",
+    "load_addr": "0x800C0000",
+    "dedup_functions": true
+  },
+  "widescreen": {
+    "hor_plus": true,
+    "frustum_widen": true
+  }
+}

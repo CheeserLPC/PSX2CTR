@@ -1,0 +1,17 @@
+build*/
+assets/
+discs/
+src/recomp*/
+*.3dsx
+*.cia
+*.elf
+*.p2c
+*.o
+*.d
+*.bin
+*.cue
+*.mcr
+*.log
+*.key
+__pycache__/
+*.pyc
