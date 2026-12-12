@@ -8,6 +8,14 @@
 #include <stdio.h>
 #include <string.h>
 
+/* Diagnostic tracing for CD-ROM / CD-XA audio bring-up.
+ * Only compiled into DEBUG_LOG builds; harmless no-op otherwise. */
+#if defined(DEBUG_LOG) && (DEBUG_LOG != 0)
+#define CD_TRACE(...) pal_3ds_log(__VA_ARGS__)
+#else
+#define CD_TRACE(...) ((void)0)
+#endif
+
 __attribute__((weak)) int pal_audio_spu_irq_masked(void) { return 0; }
 
 #ifndef PS1_HAVE_PAL_3DS
@@ -1264,6 +1272,13 @@ static void cd_exec_cmd(Ps1Cpu *cpu, u8 cmd) {
                     s_cd_logs, s_ot_count, cmd, g_mmio.cd_lba, s_prev_lba, g_mmio.cd_irq_flag, g_mmio.cd_reading);
     }
     s_prev_lba = g_mmio.cd_lba;
+    if (cmd == 0x02u || cmd == 0x03u || cmd == 0x06u || cmd == 0x08u || cmd == 0x09u ||
+        cmd == 0x0Au || cmd == 0x0Du || cmd == 0x0Eu || cmd == 0x1Bu) {
+        CD_TRACE("[CDCMD] cmd=0x%02X p=%u,%u,%u len=%u mode=0x%02X filt=%u/%u lba=%u rd=%u\n",
+                 cmd, g_mmio.cd_param[0], g_mmio.cd_param[1], g_mmio.cd_param[2],
+                 g_mmio.cd_param_len, g_mmio.cd_mode, g_mmio.cd_filter_file,
+                 g_mmio.cd_filter_chan, g_mmio.cd_lba, g_mmio.cd_reading);
+    }
     g_mmio.cd_pending_int2 = 0;
     g_mmio.cd_resp_pos = 0;
     g_mmio.cd_resp_len = 1;
