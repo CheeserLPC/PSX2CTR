@@ -507,7 +507,6 @@ static void voice_key_on(int idx)
     }
     sEndxMask &= ~(1u << idx);
     v->active = true;
-    v->keyon_latched = true;
     v->cur_addr = addr;
     v->loop_addr = addr;
     v->old = 0;
@@ -518,6 +517,7 @@ static void voice_key_on(int idx)
     v->env_cycles = 0;
 
     voice_load_block(idx, v);
+    v->keyon_latched = v->active && ((v->block_flags & 0x02u) == 0u);
 #if defined(DEBUG_LOG) && (DEBUG_LOG != 0)
     if (sDbgKeyOns <= 60u) {
         int pk = 0;
