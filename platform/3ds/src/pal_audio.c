@@ -4,6 +4,13 @@
 #include <stdint.h>
 #include <string.h>
 
+/* Diagnostic tracing for CD-XA / SPU volume bring-up (DEBUG_LOG builds only). */
+#if defined(DEBUG_LOG) && (DEBUG_LOG != 0)
+#define AUDIO_TRACE(...) pal_3ds_log(__VA_ARGS__)
+#else
+#define AUDIO_TRACE(...) ((void)0)
+#endif
+
 /* =========================================================================
  * Constants & Hardware Parameters
  * ========================================================================= */
@@ -145,6 +152,7 @@ typedef struct {
     uint32_t phase_fp;
 
     bool reverb;
+    bool keyon_latched;
 } SpuVoice;
 
 static SpuVoice sVoices[SPU_NUM_VOICES];
@@ -205,6 +213,20 @@ static bool sXaActive = false;
 static int sXaReportedLba = 0;
 static int sXaSectorSpan = 16;
 static uint32_t sXaIdleSamples = 0;
+
+#if defined(DEBUG_LOG) && (DEBUG_LOG != 0)
+/* Output-side audio diagnostics. Updated under sAudioLock from the mix path and
+ * dumped/reset by the periodic [XA] status line so we can tell whether decoded
+ * XA actually reaches the final mixed buffer during a silent cutscene. */
+static volatile int32_t  sDbgCdPeak = 0;    /* peak |decoded XA sample| added to mix */
+static volatile int32_t  sDbgOutPeak = 0;   /* peak |final mixed output| written */
+static volatile uint32_t sDbgMixBufs = 0;   /* total 128-frame mix buffers produced */
+static volatile uint32_t sDbgXaFrames = 0;  /* XA frames advanced by the mixer */
+static volatile uint32_t sDbgCbRefills = 0; /* refills performed by the NDSP callback */
+static volatile uint32_t sDbgKeyOns = 0;    /* SPU voice key-ons attempted */
+static volatile uint32_t sDbgKeyOnBad = 0;  /* key-ons rejected (bad start addr) */
+static int sDbgFed = 0;                     /* per-stream XA feed counter */
+#endif
 
 static const int32_t kXaAdpcmF0[4] = { 0, 60, 115, 98 };
 static const int32_t kXaAdpcmF1[4] = { 0, 0, -52, -55 };
@@ -375,7 +397,10 @@ static void audio_ndsp_callback(void *arg)
      * so NDSP callbacks never advance stream voices while spu_cb temporarily
      * masks IRQ9 during Sound Task 1 updates. */
     if (!sSpuIrqEverEnabled) {
-        refill_wavebufs(false, 1, 3);
+        int f = refill_wavebufs(false, 1, 3);
+#if defined(DEBUG_LOG) && (DEBUG_LOG != 0)
+        if (f > 0) sDbgCbRefills += (uint32_t)f;
+#endif
     }
 }
 
@@ -468,7 +493,13 @@ static void voice_key_on(int idx)
     if (idx < 0 || idx >= SPU_NUM_VOICES) return;
     SpuVoice *v = &sVoices[idx];
     uint32_t addr = v->start_addr & ~15u;
+#if defined(DEBUG_LOG) && (DEBUG_LOG != 0)
+    sDbgKeyOns++;
+#endif
     if (addr < 0x1000u || addr + 16 > SPU_RAM_SIZE) {
+#if defined(DEBUG_LOG) && (DEBUG_LOG != 0)
+        sDbgKeyOnBad++;
+#endif
         v->active = false;
         v->adsr_phase = ADSR_OFF;
         v->env_level = 0;
@@ -476,6 +507,7 @@ static void voice_key_on(int idx)
     }
     sEndxMask &= ~(1u << idx);
     v->active = true;
+    v->keyon_latched = true;
     v->cur_addr = addr;
     v->loop_addr = addr;
     v->old = 0;
@@ -486,6 +518,18 @@ static void voice_key_on(int idx)
     v->env_cycles = 0;
 
     voice_load_block(idx, v);
+#if defined(DEBUG_LOG) && (DEBUG_LOG != 0)
+    if (sDbgKeyOns <= 60u) {
+        int pk = 0;
+        for (int k = 0; k < 28; k++) {
+            int a = v->block_pcm[k] < 0 ? -v->block_pcm[k] : v->block_pcm[k];
+            if (a > pk) pk = a;
+        }
+        AUDIO_TRACE("[SPU] keyon v=%d addr=0x%06X peak=%d flags=0x%02X vol=%d/%d pitch=%d active=%d\n",
+                    idx, addr, pk, (unsigned)v->block_flags, (int)v->vol_l, (int)v->vol_r,
+                    (int)v->pitch, (int)v->active);
+    }
+#endif
     if (v->active) {
         v->cur_sample = voice_next_sample(idx, v);
         v->next_sample = voice_next_sample(idx, v);
@@ -496,6 +540,7 @@ static void voice_key_off(int idx)
 {
     if (idx < 0 || idx >= SPU_NUM_VOICES) return;
     SpuVoice *v = &sVoices[idx];
+    if (v->keyon_latched) return;
     if (v->active && v->adsr_phase != ADSR_RELEASE && v->adsr_phase != ADSR_OFF) {
         v->adsr_phase = ADSR_RELEASE;
         v->env_cycles = 0;
@@ -640,6 +685,16 @@ static void xa_mix_sample(int16_t *out_l, int16_t *out_r)
     int32_t sr = sXaPrevR + (((int32_t)(sXaNextR - sXaPrevR) * frac) >> 15);
     *out_l = (int16_t)sl;
     *out_r = (int16_t)sr;
+
+#if defined(DEBUG_LOG) && (DEBUG_LOG != 0)
+    {
+        int32_t at = *out_l < 0 ? -*out_l : *out_l;
+        int32_t bt = *out_r < 0 ? -*out_r : *out_r;
+        if (at > sDbgCdPeak) sDbgCdPeak = at;
+        if (bt > sDbgCdPeak) sDbgCdPeak = bt;
+        sDbgXaFrames++;
+    }
+#endif
 
     sXaPhaseNum += (uint32_t)slot->sample_rate;
     while (sXaPhaseNum >= PAL_SAMPLE_RATE) {
@@ -839,6 +894,7 @@ static void mix_audio_frames(int16_t *out, int nframes)
         for (int vi = 0; vi < SPU_NUM_VOICES; vi++) {
             SpuVoice *v = &sVoices[vi];
             if (!v->active) continue;
+            v->keyon_latched = false;
 
             int32_t vl_gain = v->vol_l;
             int32_t vr_gain = v->vol_r;
@@ -979,10 +1035,22 @@ static void mix_audio_frames(int16_t *out, int nframes)
             int idx = (pos + f) * 2;
             out[idx]     = boost_and_limit_s16(acc_l, gain_q8);
             out[idx + 1] = boost_and_limit_s16(acc_r, gain_q8);
+#if defined(DEBUG_LOG) && (DEBUG_LOG != 0)
+            {
+                int32_t at = out[idx] < 0 ? -out[idx] : out[idx];
+                int32_t bt = out[idx + 1] < 0 ? -out[idx + 1] : out[idx + 1];
+                if (at > sDbgOutPeak) sDbgOutPeak = at;
+                if (bt > sDbgOutPeak) sDbgOutPeak = bt;
+            }
+#endif
         }
 
         pos += chunk;
     }
+
+#if defined(DEBUG_LOG) && (DEBUG_LOG != 0)
+    sDbgMixBufs++;
+#endif
 
     if (sXaQueueCount > 0) {
         const XaSectorSlot *slot = &sXaQueue[sXaQueueHead];
@@ -1087,8 +1155,20 @@ void pal_audio_spu_write_reg(u32 addr, u16 val)
         }
     } else {
         switch (addr) {
-        case 0x1F801D80u: sSpuMVolL = spu_reg_to_vol(val); break;
-        case 0x1F801D82u: sSpuMVolR = spu_reg_to_vol(val); break;
+        case 0x1F801D80u: {
+            int32_t nv = spu_reg_to_vol(val);
+            static int32_t pv = -99999;
+            sSpuMVolL = nv;
+            if (nv != pv) { pv = nv; AUDIO_TRACE("[SPU] mainVolL val=0x%04X -> %d\n", val, (int)nv); }
+            break;
+        }
+        case 0x1F801D82u: {
+            int32_t nv = spu_reg_to_vol(val);
+            static int32_t pv = -99999;
+            sSpuMVolR = nv;
+            if (nv != pv) { pv = nv; AUDIO_TRACE("[SPU] mainVolR val=0x%04X -> %d\n", val, (int)nv); }
+            break;
+        }
         case 0x1F801D84u: sReverbDepthL = (int16_t)val; break;
         case 0x1F801D86u: sReverbDepthR = (int16_t)val; break;
         case 0x1F801DA2u:
@@ -1149,6 +1229,9 @@ void pal_audio_spu_write_reg(u32 addr, u16 val)
             sSpuCdMix = (val & 0x0001u) != 0;
             sReverbOn = (val & 0x0080u) != 0;
             sSpuIrqEnabled = (val & 0x0040u) != 0;
+            { static uint16_t pv = 0xFFFFu;
+              if (val != pv) { pv = val; AUDIO_TRACE("[SPU] ctrl val=0x%04X cdMix=%d reverb=%d irqEn=%d\n",
+                        val, (int)sSpuCdMix, (int)sReverbOn, (int)sSpuIrqEnabled); } }
             if (sSpuIrqEnabled) {
                 sSpuIrqEverEnabled = true;
             } else {
@@ -1161,6 +1244,8 @@ void pal_audio_spu_write_reg(u32 addr, u16 val)
             if (v > 0x3FFF) v = 0x3FFF;
             if (v < -0x3FFF) v = -0x3FFF;
             sSpuCdVolL = v;
+            { static int32_t pv = -99999;
+              if (v != pv) { pv = v; AUDIO_TRACE("[SPU] cdVolL val=0x%04X -> %d\n", val, (int)v); } }
             break;
         }
         case 0x1F801DB2u: {
@@ -1168,6 +1253,8 @@ void pal_audio_spu_write_reg(u32 addr, u16 val)
             if (v > 0x3FFF) v = 0x3FFF;
             if (v < -0x3FFF) v = -0x3FFF;
             sSpuCdVolR = v;
+            { static int32_t pv = -99999;
+              if (v != pv) { pv = v; AUDIO_TRACE("[SPU] cdVolR val=0x%04X -> %d\n", val, (int)v); } }
             break;
         }
         default:
@@ -1218,6 +1305,14 @@ void pal_audio_spu_dma_write(const u8 *src, u32 bytes)
     ensure_audio_init();
 
     LightLock_Lock(&sAudioLock);
+#if defined(DEBUG_LOG) && (DEBUG_LOG != 0)
+    static uint32_t sDbgDmaN = 0;
+    if (sDbgDmaN++ < 80u) {
+        AUDIO_TRACE("[SPU] dma dst=0x%06X bytes=%u first=%02X%02X%02X%02X\n",
+                    (unsigned)(sSpuTransAddr & (SPU_RAM_SIZE - 1u)), (unsigned)bytes,
+                    src[0], src[1], src[2], src[3]);
+    }
+#endif
     uint32_t dst = sSpuTransAddr & (SPU_RAM_SIZE - 1u);
     uint32_t rem = bytes;
     const uint8_t *p = src;
@@ -1273,6 +1368,10 @@ void pal_audio_xa_start(int start_lba)
     sXaSectorSpan = 16;
     sXaIdleSamples = 0;
     LightLock_Unlock(&sAudioLock);
+#if defined(DEBUG_LOG) && (DEBUG_LOG != 0)
+    sDbgFed = 0;
+#endif
+    AUDIO_TRACE("[XA] start lba=%d\n", start_lba);
 }
 
 void pal_audio_xa_stop(void)
@@ -1285,6 +1384,7 @@ void pal_audio_xa_stop(void)
     sXaQueueCount = 0;
     sXaHasSample = false;
     LightLock_Unlock(&sAudioLock);
+    AUDIO_TRACE("[XA] stop\n");
 }
 
 int pal_audio_xa_need_sectors(void)
@@ -1292,6 +1392,42 @@ int pal_audio_xa_need_sectors(void)
     if (!sAudioInited || !sXaActive) return 0;
     LightLock_Lock(&sAudioLock);
     int need = (sXaQueueCount < 8) ? (8 - sXaQueueCount) : 0;
+#if defined(DEBUG_LOG) && (DEBUG_LOG != 0)
+    static uint32_t sSt = 0;
+    if ((++sSt % 64u) == 0u) {
+        int voices_active = 0;
+        for (int vi = 0; vi < SPU_NUM_VOICES; vi++) {
+            if (sVoices[vi].active) voices_active++;
+        }
+        int wb_queued = 0;
+        for (int bi = 0; bi < NUM_WAVEBUFS; bi++) {
+            if (sWaveBufs[bi].status == NDSP_WBUF_QUEUED) wb_queued++;
+        }
+        AUDIO_TRACE("[XA] status active=%d q=%d cdMix=%d cdVolL=%d cdVolR=%d mVolL=%d mVolR=%d lba=%d cdPeak=%d outPeak=%d mixbufs=%u xaFrames=%u cbRefills=%u voices=%d keyOns=%u keyBad=%u wbQueued=%d wbPlaying=%d\n",
+                    (int)sXaActive, sXaQueueCount, (int)sSpuCdMix,
+                    (int)sSpuCdVolL, (int)sSpuCdVolR, (int)sSpuMVolL, (int)sSpuMVolR,
+                    sXaReportedLba, (int)sDbgCdPeak, (int)sDbgOutPeak,
+                    (unsigned)sDbgMixBufs, (unsigned)sDbgXaFrames, (unsigned)sDbgCbRefills,
+                    voices_active, (unsigned)sDbgKeyOns, (unsigned)sDbgKeyOnBad,
+                    wb_queued, (int)ndspChnIsPlaying(0));
+        int shown = 0;
+        for (int vi = 0; vi < SPU_NUM_VOICES && shown < 4; vi++) {
+            SpuVoice *sv = &sVoices[vi];
+            if (sv->active) {
+                AUDIO_TRACE("[SPU] actv v=%d addr=0x%06X env=%d curS=%d flags=0x%02X vol=%d/%d\n",
+                            vi, (unsigned)(sv->cur_addr & ~15u), (int)sv->env_level,
+                            (int)sv->cur_sample, (unsigned)sv->block_flags,
+                            (int)sv->vol_l, (int)sv->vol_r);
+                shown++;
+            }
+        }
+        sDbgCdPeak = 0;
+        sDbgOutPeak = 0;
+        sDbgXaFrames = 0;
+        sDbgKeyOns = 0;
+        sDbgKeyOnBad = 0;
+    }
+#endif
     LightLock_Unlock(&sAudioLock);
     return need;
 }
@@ -1306,6 +1442,14 @@ void pal_audio_xa_feed_sector(const u8 *raw2352, int lba)
         xa_decode_sector(raw2352, lba, slot);
         sXaQueueTail = (sXaQueueTail + 1) % XA_QUEUE_CAP;
         sXaQueueCount++;
+#if defined(DEBUG_LOG) && (DEBUG_LOG != 0)
+        sDbgFed++;
+        if (sDbgFed <= 20 || (sDbgFed % 250) == 0) {
+            AUDIO_TRACE("[XA] feed #%d lba=%d file=%u chan=%u sub=0x%02X cod=0x%02X sr=%d frames=%d\n",
+                        sDbgFed, lba, raw2352[16], raw2352[17], raw2352[18], raw2352[19],
+                        slot->sample_rate, slot->frame_count);
+        }
+#endif
     }
     LightLock_Unlock(&sAudioLock);
 }
