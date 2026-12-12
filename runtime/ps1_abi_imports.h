@@ -63,3 +63,6 @@ PS1_ABI_IMPORT(36, p2c_imp_vsnprintf,            vsnprintf)
 /* Bottom-screen touch widgets (ABI v1.1) */
 PS1_ABI_IMPORT(37, pal_ui_register_widget,       ui_register_widget)
 PS1_ABI_IMPORT(38, pal_ui_redraw_widgets,        ui_redraw_widgets)
+
+/* Stereoscopic 3D hardware slider (ABI v1.2) */
+PS1_ABI_IMPORT(39, pal_get_3d_slider,            get_3d_slider)

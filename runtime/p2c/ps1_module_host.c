@@ -105,6 +105,7 @@ static void init_runner_api(void) {
     g_runner_api.vsnprintf                = vsnprintf;
     g_runner_api.ui_register_widget       = pal_ui_register_widget;
     g_runner_api.ui_redraw_widgets        = pal_ui_redraw_widgets;
+    g_runner_api.get_3d_slider            = pal_get_3d_slider;
 }
 
 static void merge_hooks(Ps1GameHooks *dst, const Ps1GameHooks *src) {

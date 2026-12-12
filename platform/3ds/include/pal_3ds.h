@@ -35,6 +35,7 @@ void pal_gfx_dma2_ram_to_gpu(const u32 *words, u32 count);
 int  pal_gfx_has_dirty_dispbuf(void);
 int  pal_gfx_get_aspect_mode(void);
 void pal_gfx_set_aspect_mode(int mode);
+float pal_get_3d_slider(void);
 
 /* Input & VSync */
 u16  pal_pad_read(int port);
