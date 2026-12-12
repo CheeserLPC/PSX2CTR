@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 #ifndef PAL_RUNNER_VERSION
-#define PAL_RUNNER_VERSION "0.1.0"
+#define PAL_RUNNER_VERSION "0.1.1-beta"
 #endif
 
 #ifndef PAL_OTA_RUNNER_MANIFEST_URL

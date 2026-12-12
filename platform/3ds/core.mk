@@ -55,7 +55,7 @@ DEBUG_LOG   ?= 0
 
 ARCH        := -march=armv6k -mtune=mpcore -mfpu=vfp -mfloat-abi=hard -marm
 COMMON_DEF  := -D__3DS__ -DNEW3DS $(if $(filter 1,$(DEBUG_LOG)),-DDEBUG_LOG=1,)
-RUNNER_VERSION   ?= 0.1.0
+RUNNER_VERSION   ?= 0.1.1-beta
 OTA_DEV_PUBKEY   ?=
 OTA_MANIFEST_URL ?=
 

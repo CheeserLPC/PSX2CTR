@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release semver (e.g. 0.1.0-beta)"
+        description: "Release semver (e.g. 0.1.1-beta)"
         required: true
-        default: "0.1.0-beta"
+        default: "0.1.1-beta"
       notes:
         description: "Short release notes"
         required: false
-        default: "PSX2CTR Universal Runner release"
+        default: "PSX2CTR Universal Runner v0.1.1-beta (ABI v1.2)"
 
 permissions:
   contents: write
@@ -33,7 +33,9 @@ jobs:
             dkp-pacman -Sy --noconfirm --needed 3ds-curl 3ds-mbedtls 3ds-zlib
           fi
           apt-get update
-          apt-get install -y --no-install-recommends python3 python3-pil curl unzip
+          apt-get install -y --no-install-recommends python3 python3-pil python3-pip curl unzip
+          python3 -m pip install --no-cache-dir --break-system-packages qrcode || \
+            python3 -m pip install --no-cache-dir qrcode
 
       - name: Fetch makerom and bannertool
         run: |
@@ -58,6 +60,7 @@ jobs:
             TAG="v${VERSION}"
           fi
           echo "TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "BASE_URL=https://github.com/${{ github.repository }}/releases/download/${TAG}" >> "$GITHUB_ENV"
 
           make -f platform/3ds/core.mk \
             SDK_DIR=. \
@@ -73,26 +76,36 @@ jobs:
         env:
           OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
         run: |
-          BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
           python3 tools/ota_sign.py sign-runner \
             --key env:OTA_SIGNING_KEY \
             --version "${VERSION}" \
             --abi-major 1 \
-            --abi-minor 1 \
+            --abi-minor 2 \
             --3dsx build-runner/runner.3dsx \
             --3dsx-url "${BASE_URL}/runner.3dsx" \
             --cia build-runner/runner.cia \
             --cia-url "${BASE_URL}/runner.cia" \
-            --notes "${{ inputs.notes || 'PSX2CTR Universal Runner release' }}" \
+            --notes "${{ inputs.notes || 'PSX2CTR Universal Runner v0.1.1-beta (ABI v1.2)' }}" \
             --out-dir build-runner
+
+      - name: Generate FBI install QR for runner.cia
+        run: |
+          python3 -c "import os, qrcode; qrcode.make(os.environ['BASE_URL'] + '/runner.cia').save('build-runner/runner_cia_qr.png')"
+
+      - name: Prepare release notes
+        run: |
+          sed -e "s|__BASE_URL__|${BASE_URL}|g" -e "s|__VERSION__|${VERSION}|g" \
+            .github/release-notes/runner.md > build-runner/body.md
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
           name: "PSX2CTR Runner v${{ env.VERSION }}"
+          body_path: build-runner/body.md
           files: |
             build-runner/runner.3dsx
             build-runner/runner.cia
+            build-runner/runner_cia_qr.png
             build-runner/manifest.json
             build-runner/manifest.sig
