@@ -179,6 +179,10 @@ static bool sInFrame  = false;
 static C3D_RenderTarget *sTopTarget = NULL;
 static C3D_RenderTarget *sTopTargetRight = NULL;
 static float sFrameStereoSlider = 0.0f;
+static float sLastPolyDisp = 0.0f;
+static u16   sLastPolySz = 1000u;
+static u16   sLastPolyHp = 240u;
+extern void ps1_gte_cache_fallback_depth(s16 sx, s16 sy, u16 sz, u16 h_proj);
 static C3D_Tex sPoolTex[3];
 static C3D_RenderTarget *sPoolTarget[3] = { NULL, NULL, NULL };
 static bool sPoolReady = false;
@@ -1542,6 +1546,11 @@ void pal_gfx_init(void)
     ensure_c3d_init();
 }
 
+float pal_get_3d_slider(void)
+{
+    return osGet3DSliderState();
+}
+
 void pal_gfx_begin_frame(void)
 {
     pal_apt_check();
@@ -1555,6 +1564,7 @@ void pal_gfx_begin_frame(void)
 
     float slider = (sTopTargetRight != NULL) ? osGet3DSliderState() : 0.0f;
     sFrameStereoSlider = (slider > 0.01f) ? slider : 0.0f;
+    sLastPolyDisp = 0.0f;
     ps1_gte_set_depth_capture(sFrameStereoSlider > 0.0f ? 1 : 0);
 
     /* Note: sVboIdx is advanced ONLY after C3D_FrameEnd(0) succeeds so an empty
@@ -1735,7 +1745,7 @@ void pal_gfx_end_frame(void)
     int flush_verts = sVtxCount;
     bool use_pool = sPoolReady
                  && !(sDispW != 320 && !sFrameUsedVramBlit && !sBufHadVramBlit[0] && !sBufHadVramBlit[1]
-                      && sFramePolyCount > 0 && sFrameStereoSlider <= 0.0f);
+                      && sFramePolyCount > 0);
     if (!use_pool) {
         sLastUsedPool = false;
         sClearPoolMask = 0x07U;
@@ -1985,9 +1995,53 @@ void pal_gfx_end_frame(void)
             }
             C3D_DrawArrays(GPU_TRIANGLES, b->start, b->count);
         }
+
+        if (sTopTargetRight && sFrameStereoSlider > 0.0f) {
+            C3D_RenderTargetClear(sTopTargetRight, C3D_CLEAR_COLOR, 0x000000FFU, 0);
+            C3D_FrameDrawOn(sTopTargetRight);
+            if (pillar43) {
+                C3D_SetViewport(0, 40, 240, 320);
+            }
+            C3D_FVUnifSet(GPU_VERTEX_SHADER, sStereoLoc, -sFrameStereoSlider, 0.0f, 0.0f, 0.0f);
+            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
+            C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+
+            int r_blend = 0;
+            int r_tev = 0;
+            C3D_Tex *r_tex = NULL;
+            bool r_sc_on = false;
+            u16 r_sc_l = 0, r_sc_t = 0, r_sc_r = 0, r_sc_b = 0;
+            for (int bi = 0; bi < sBatchCount; bi++) {
+                const DrawBatch *b = &sDrawBatches[bi];
+                if (b->sc_on != r_sc_on ||
+                    (b->sc_on && (b->sc_l != r_sc_l || b->sc_t != r_sc_t || b->sc_r != r_sc_r || b->sc_b != r_sc_b))) {
+                    r_sc_on = b->sc_on;
+                    if (r_sc_on) {
+                        r_sc_l = b->sc_l; r_sc_t = b->sc_t; r_sc_r = b->sc_r; r_sc_b = b->sc_b;
+                        C3D_SetScissor(GPU_SCISSOR_NORMAL, r_sc_l, r_sc_t, r_sc_r, r_sc_b);
+                    } else {
+                        C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+                    }
+                }
+                if ((int)b->blend != r_blend) {
+                    r_blend = (int)b->blend;
+                    apply_c3d_blend(r_blend);
+                }
+                if (b->tev == 2 && b->tex != r_tex) {
+                    C3D_TexBind(0, b->tex);
+                    r_tex = b->tex;
+                }
+                if ((int)b->tev != r_tev) {
+                    r_tev = (int)b->tev;
+                    C3D_SetTexEnv(0, (r_tev == 2) ? &sTevTextured : &sTevColorOnly);
+                }
+                C3D_DrawArrays(GPU_TRIANGLES, b->start, b->count);
+            }
+        }
     }
 
     C3D_FrameEnd(0);
+    ps1_gte_next_frame();
     sVboIdx = (sVboIdx + 1) % VBO_BUF_COUNT;
 #ifdef DEBUG_LOG
     sProfC3dEndTicks += (svcGetSystemTick() - _t_c3d0);
@@ -2942,20 +2996,38 @@ static int render_ot_packet_one(const u32 *pkt, int len)
             tex != FB_TEX_SENTINEL_CUR && tex != FB_TEX_SENTINEL_PREV) {
             int matched = 0;
             float sum_disp = 0.0f;
+            u32 sum_sz = 0u, sum_hp = 0u;
             bool v_hit[4] = { false, false, false, false };
             for (int k = 0; k < nverts; k++) {
                 u16 sz = 0, hp = 0;
                 if (ps1_gte_lookup_depth(raw_sx[k], raw_sy[k], &sz, &hp)) {
                     pz[k] = compute_stereo_disparity(sz, hp);
                     sum_disp += pz[k];
+                    sum_sz += sz;
+                    sum_hp += hp;
                     v_hit[k] = true;
                     matched++;
                 }
             }
-            if (matched > 0 && matched < nverts) {
+            if (matched > 0) {
                 float avg = sum_disp / (float)matched;
+                u16 avg_sz = (u16)(sum_sz / (u32)matched);
+                u16 avg_hp = (u16)(sum_hp / (u32)matched);
+                sLastPolyDisp = avg;
+                sLastPolySz = avg_sz;
+                sLastPolyHp = avg_hp;
+                if (matched < nverts) {
+                    for (int k = 0; k < nverts; k++) {
+                        if (!v_hit[k]) {
+                            pz[k] = compute_stereo_disparity(avg_sz, avg_hp);
+                            ps1_gte_cache_fallback_depth(raw_sx[k], raw_sy[k], avg_sz, avg_hp);
+                        }
+                    }
+                }
+            } else if (is_tex || is_gouraud) {
                 for (int k = 0; k < nverts; k++) {
-                    if (!v_hit[k]) pz[k] = avg;
+                    pz[k] = sLastPolyDisp;
+                    ps1_gte_cache_fallback_depth(raw_sx[k], raw_sy[k], sLastPolySz, sLastPolyHp);
                 }
             }
         }
@@ -3316,7 +3388,6 @@ void pal_gfx_draw_ot(u32 ot_addr, const u8 *guest_ram)
         addr = next_addr;
     }
 
-    ps1_gte_next_frame();
 #ifdef DEBUG_LOG
     sProfOtParseTicks += (svcGetSystemTick() - _t_ot0);
     if (sStatPoly > 0) {
