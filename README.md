@@ -32,7 +32,7 @@ PS1 emulation on the Nintendo 3DS is fundamentally constrained by the ARM11 CPU 
 - **Hardware Stereoscopic 3D:** Opt-in `enable_stereo_3d` renders left and right eyes from a single VBO pass using GTE per-vertex `SZ` depth and `vshader.v.pica` stereo disparity, keeping 2D HUDs, menus, and FMVs locked at screen depth with zero CPU overhead when the 3D slider is off.
 
 ### Audio, MDEC & CD-ROM (`pal_audio.c`, `pal_mdec.c`, `ps1_mmio.c`)
-- **24-Voice SPU + Reverb:** ADPCM decoding, hardware-accurate ADSR envelopes, SPU-IRQ double-buffered streaming, hardware reverb, and configurable master gain (`audio_gain_q8`, defaulting to `+0 dB`).
+- **24-Voice SPU + Reverb:** ADPCM decoding, hardware-accurate ADSR envelopes, SPU-IRQ double-buffered streaming, hardware reverb, and configurable master gain (`audio_gain_q8`, defaulting to `+0 dB`). Voice key-on/key-off follow real SPU same-cycle priority, so a `KON` issued in the same tick as a `KOFF` is not cut off (one-shot and cutscene voices survive).
 - **CD-XA & Red Book CDDA:** Hardware-paced XA-ADPCM voice/music streaming (`CdlReadS`/`CdlReadN`, subheader EOF auto-pause, `CdlGetlocP`) and `.cue` TOC parsing for Red Book CDDA tracks (`CdlPlay`, `CdlGetTN`, `CdlGetTD`).
 - **Multithreaded MDEC FMV:** Dual-core New 3DS AAN IDCT decoding with 16-bit and 24-bit RGB output and 2× CD-ROM STR pacing.
 
@@ -47,6 +47,7 @@ PS1 emulation on the Nintendo 3DS is fundamentally constrained by the ARM11 CPU 
   - **Universal Runner (`runner.cia` / `runner.3dsx`):** 100% open-source MIT runtime + 3DS PAL (178 MB `SystemModeExt` `.cia` + 124 MB `.3dsx`) with a Game Picker scanning `sdmc:/psx2ctr/<game_id>/`.
   - **User-Built Game Payload (`game.p2c`):** Built once on PC from the user's disc (`src/recomp/` + overlays + unmapped boot-only PS-X EXE tail streamed directly into RAM at boot), dynamically mapped RX via Luma3DS `MEMOP_MAP` with direct-`BL` import patching.
   - **Optional Game Hooks (`hooks.p2c`):** Tiny (~16 KB) 100% MIT game-specific hooks, `PalConfig`, and load-time function detours that override `game.p2c` without ever rebuilding the lifted payload.
+  - **Runner ABI v1.2 (`get_3d_slider`):** Adds runner import index `39` (`pal_get_3d_slider`) so game hooks can read the physical stereoscopic 3D slider position for depth-aware rendering.
 - **Cryptographic Over-the-Air (OTA) Updater (`pal_ota.c`, `tools/ota_sign.py`):**
   - On-demand `[Y]` / touch updater using `libcurl` + `mbedtls` (with embedded minimal root CA bundle) that tears down `socInit`/`acInit` before launching games.
   - Verifies **RFC 8032 Ed25519** signatures over release manifests (`manifest.json` + `manifest.sig`) and incremental **SHA-256** hashes over every downloaded binary before installing (`am:net` CIA self-update + APT relaunch, atomic `.3dsx` self-replace, or atomic `hooks.p2c` replace).
