@@ -17,7 +17,7 @@
 
 #define PAL_SAMPLE_RATE    44100
 #define MIX_BUF_FRAMES     128
-#define NUM_WAVEBUFS       64
+#define NUM_WAVEBUFS       24
 #define MIX_SUBBLOCK       64
 
 #define SPU_NUM_VOICES     24
@@ -77,7 +77,7 @@ static void spu_decode_adpcm_block(const uint8_t *blk, int16_t out[28],
     uint8_t header = blk[0];
     uint8_t flags = blk[1];
     int shift = header & 0x0F;
-    int filter = (header >> 4) & 0x0F;
+    int filter = (header >> 4) & 0x07;
 
     if (shift > 12) shift = 9;
     if (filter > 4) filter = 0;
@@ -153,6 +153,7 @@ typedef struct {
 
     bool reverb;
     bool keyon_latched;
+    bool loop_addr_set;
 } SpuVoice;
 
 static SpuVoice sVoices[SPU_NUM_VOICES];
@@ -459,6 +460,7 @@ static void voice_load_block(int idx, SpuVoice *v)
     spu_decode_adpcm_block(sSpuRam + addr, v->block_pcm, &v->old, &v->older, &v->block_flags);
     if (v->block_flags & 0x04) {
         v->loop_addr = addr;
+        v->loop_addr_set = true;
     }
     v->block_pos = 0;
 }
@@ -508,7 +510,9 @@ static void voice_key_on(int idx)
     sEndxMask &= ~(1u << idx);
     v->active = true;
     v->cur_addr = addr;
-    v->loop_addr = addr;
+    if (!v->loop_addr_set) {
+        v->loop_addr = addr;
+    }
     v->old = 0;
     v->older = 0;
     v->phase_fp = 0;
@@ -576,11 +580,18 @@ static void voice_step_adsr(SpuVoice *v)
         exp_mode = v->a_exp;
         decreasing = false;
         break;
-    case ADSR_DECAY:
+    case ADSR_DECAY: {
+        int32_t target = ((int32_t)v->sl + 1) * 0x800 - 1;
+        if (v->env_level <= target) {
+            v->adsr_phase = ADSR_SUSTAIN;
+            v->env_cycles = 0;
+            return;
+        }
         rate = (int32_t)v->dr << 2;
         exp_mode = true;
         decreasing = true;
         break;
+    }
     case ADSR_SUSTAIN:
         if (v->sr >= 0x7F) return;
         rate = v->sr;
@@ -1141,7 +1152,10 @@ void pal_audio_spu_write_reg(u32 addr, u16 val)
             case 0x0: sv->vol_l = spu_reg_to_vol(val); break;
             case 0x2: sv->vol_r = spu_reg_to_vol(val); break;
             case 0x4: sv->pitch = (val > 0x4000u) ? 0x4000u : val; break;
-            case 0x6: sv->start_addr = (uint32_t)val * 8u; break;
+            case 0x6:
+                sv->start_addr = (uint32_t)val * 8u;
+                sv->loop_addr_set = false;
+                break;
             case 0x8:
             case 0xA: {
                 u32 base = (0x1F801C00u + (u32)v * 16u - 0x1F801C00u) >> 1;
@@ -1149,7 +1163,10 @@ void pal_audio_spu_write_reg(u32 addr, u16 val)
                 break;
             }
             case 0xC: sv->env_level = (int16_t)val; break;
-            case 0xE: sv->loop_addr = (uint32_t)val * 8u; break;
+            case 0xE:
+                sv->loop_addr = (uint32_t)val * 8u;
+                sv->loop_addr_set = true;
+                break;
             default: break;
             }
         }
@@ -1287,7 +1304,12 @@ u16 pal_audio_spu_read_reg(u32 addr)
         if (v >= 0 && v < SPU_NUM_VOICES) {
             u32 reg = addr & 0x0Fu;
             if (reg == 0xCu) {
-                return (u16)sVoices[v].env_level;
+                SpuVoice *sv = &sVoices[v];
+                if (sv->active && sv->env_level == 0 &&
+                    sv->adsr_phase == ADSR_ATTACK && sv->ar < 0x7Fu) {
+                    return 1u;
+                }
+                return (u16)sv->env_level;
             }
             if (reg == 0xEu) {
                 return (u16)((sVoices[v].loop_addr >> 3) & 0xFFFFu);

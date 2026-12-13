@@ -56,6 +56,8 @@ typedef struct {
     PalUiTheme  ui_theme;
     PalGfxHeuristics gfx;
     bool        enable_800px_2d;    /* Enable 800x240 wide top-screen mode when 3D slider is off (ignored on Old 2DS) */
+    int         crop_top;           /* Optional top vertical crop in PS1 240p lines (0 = disabled) */
+    int         crop_bottom;        /* Optional bottom vertical crop in PS1 240p lines (0 = disabled) */
 } PalConfig;
 
 /* Games override this weak function in game_hooks.c to customize SDK behavior. */

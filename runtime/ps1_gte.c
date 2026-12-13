@@ -98,23 +98,26 @@ void ps1_gte_cache_fallback_depth(s16 sx, s16 sy, u16 sz, u16 h_proj) {
 int ps1_gte_lookup_depth(s16 sx, s16 sy, u16 *out_sz, u16 *out_h) {
     u32 key = ((u32)(u16)sy << 16) | (u16)sx;
     u32 base = gte_depth_hash(key);
+    u32 cur_gen = s_gte_depth_gen;
+    u32 prev_gen = cur_gen - 1u;
+    const GteDepthEntry *prev_hit = NULL;
     for (u32 i = 0u; i < GTE_DEPTH_PROBE_LEN; i++) {
-        u32 slot = (base + i) & GTE_DEPTH_CACHE_MASK;
-        const GteDepthEntry *e = &s_gte_depth_cache[slot];
-        if (e->key == key && e->gen == s_gte_depth_gen) {
-            if (out_sz) *out_sz = e->sz;
-            if (out_h) *out_h = e->h_proj;
-            return 1;
+        const GteDepthEntry *e = &s_gte_depth_cache[(base + i) & GTE_DEPTH_CACHE_MASK];
+        if (e->key == key) {
+            if (e->gen == cur_gen) {
+                if (out_sz) *out_sz = e->sz;
+                if (out_h) *out_h = e->h_proj;
+                return 1;
+            }
+            if (!prev_hit && e->gen == prev_gen) {
+                prev_hit = e;
+            }
         }
     }
-    for (u32 i = 0u; i < GTE_DEPTH_PROBE_LEN; i++) {
-        u32 slot = (base + i) & GTE_DEPTH_CACHE_MASK;
-        const GteDepthEntry *e = &s_gte_depth_cache[slot];
-        if (e->key == key && e->gen == s_gte_depth_gen - 1u) {
-            if (out_sz) *out_sz = e->sz;
-            if (out_h) *out_h = e->h_proj;
-            return 1;
-        }
+    if (prev_hit) {
+        if (out_sz) *out_sz = prev_hit->sz;
+        if (out_h) *out_h = prev_hit->h_proj;
+        return 1;
     }
     return 0;
 }
