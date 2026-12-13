@@ -2374,7 +2374,6 @@ void pal_gfx_end_frame(void)
         }
     } else {
         bool pillar43 = (pal_gfx_get_aspect_mode() == PAL_ASPECT_PILLAR43);
-        bool need_clear_right = pillar43 || (sClearTopFrames > 0) || (sFrameFillCount == 0 && !sFrameUsedVramBlit);
         if (pillar43 || sClearTopFrames > 0 || !sPoolReady) {
             C3D_RenderTargetClear(sTopTarget, C3D_CLEAR_COLOR, 0x000000FFU, 0);
             if (sClearTopFrames > 0) sClearTopFrames--;
@@ -2393,9 +2392,7 @@ void pal_gfx_end_frame(void)
         }
 
         if (want_right) {
-            if (need_clear_right) {
-                C3D_RenderTargetClear(sTopTargetRight, C3D_CLEAR_COLOR, 0x000000FFU, 0);
-            }
+            C3D_RenderTargetClear(sTopTargetRight, C3D_CLEAR_COLOR, 0x000000FFU, 0);
             C3D_FrameDrawOn(sTopTargetRight);
             if (pillar43) {
                 C3D_SetViewport(0, 40, 240, 320);
@@ -2408,8 +2405,14 @@ void pal_gfx_end_frame(void)
                 u32 *r_cmd_buf = NULL; u32 r_sz = 0, r_off = 0;
                 GPUCMD_GetBuffer(&r_cmd_buf, &r_sz, &r_off);
                 u32 replay_len = l_end - l_after0;
-                if (r_cmd_buf == l_cmd_buf && (r_off + replay_len) < r_sz) {
+                if (r_cmd_buf == l_cmd_buf && (r_off + replay_len + 256U) < r_sz) {
                     GPUCMD_AddRawCommands(l_cmd_buf + l_after0, replay_len);
+                    /* Resync citro3d's shadow state so the next frame re-emits Tex0/TexEnv/Blend/Scissor/AlphaTest */
+                    C3D_TexBind(0, NULL);
+                    C3D_SetTexEnv(0, &sTevPassthrough);
+                    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+                    C3D_AlphaTest(false, GPU_ALWAYS, 0);
+                    C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
                 } else {
                     submit_batches_direct_ex(1, sBatchCount, NULL, NULL, NULL);
                 }
