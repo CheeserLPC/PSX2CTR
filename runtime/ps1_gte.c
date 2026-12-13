@@ -34,9 +34,9 @@ static inline s16 lo16s(u32 v) { return (s16)(v & 0xFFFFu); }
 static inline s16 hi16s(u32 v) { return (s16)(v >> 16); }
 
 /* Per-vertex screen-space Z cache for stereoscopic 3D (populated by RTPS/RTPT) */
-#define GTE_DEPTH_CACHE_SIZE 16384u
+#define GTE_DEPTH_CACHE_SIZE 4096u
 #define GTE_DEPTH_CACHE_MASK (GTE_DEPTH_CACHE_SIZE - 1u)
-#define GTE_DEPTH_PROBE_LEN  4u
+#define GTE_DEPTH_PROBE_LEN  2u
 
 typedef struct {
     u32 key;    /* ((u32)(u16)sy << 16) | (u16)sx */

@@ -1931,7 +1931,8 @@ static inline C3D_TexEnv *tev_for_id(int tev)
     }
 }
 
-static void submit_batches_direct(void)
+static void submit_batches_direct_ex(int start_idx, int end_idx,
+                                     u32 **out_cmd_buf, u32 *out_after_first_off, u32 *out_end_off)
 {
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
     C3D_AlphaTest(false, GPU_ALWAYS, 0);
@@ -1945,8 +1946,7 @@ static void submit_batches_direct(void)
     u16 sub_sc_l = 0, sub_sc_t = 0, sub_sc_r = 0, sub_sc_b = 0;
 
     const DrawBatch *batches = sDrawBatches;
-    int n = sBatchCount;
-    for (int bi = 0; bi < n; bi++) {
+    for (int bi = start_idx; bi < end_idx; bi++) {
         const DrawBatch *b = &batches[bi];
         if (b->sc_on != sub_sc_on ||
             (b->sc_on && (b->sc_l != sub_sc_l || b->sc_t != sub_sc_t || b->sc_r != sub_sc_r || b->sc_b != sub_sc_b))) {
@@ -1975,10 +1975,26 @@ static void submit_batches_direct(void)
             C3D_SetTexEnv(0, tev_for_id(sub_tev));
         }
         C3D_DrawArrays(GPU_TRIANGLES, b->start, b->count);
+        if (bi == start_idx && out_after_first_off) {
+            u32 *cb = NULL; u32 sz = 0, off = 0;
+            GPUCMD_GetBuffer(&cb, &sz, &off);
+            if (out_cmd_buf) *out_cmd_buf = cb;
+            *out_after_first_off = off;
+        }
     }
     if (sub_atest != 0) {
         C3D_AlphaTest(false, GPU_ALWAYS, 0);
     }
+    if (out_end_off) {
+        u32 *cb = NULL; u32 sz = 0, off = 0;
+        GPUCMD_GetBuffer(&cb, &sz, &off);
+        *out_end_off = (out_cmd_buf && cb == *out_cmd_buf) ? off : 0U;
+    }
+}
+
+static void submit_batches_direct(void)
+{
+    submit_batches_direct_ex(0, sBatchCount, NULL, NULL, NULL);
 }
 
 static void pace_target_fps(void)
@@ -2367,9 +2383,16 @@ void pal_gfx_end_frame(void)
         if (pillar43) {
             C3D_SetViewport(0, sWide800Active ? 80 : 40, 240, sWide800Active ? 640 : 320);
         }
-        submit_batches_direct();
+        bool want_right = (sTopTargetRight && sFrameStereoSlider > 0.0f);
+        u32 *l_cmd_buf = NULL;
+        u32 l_after0 = 0U, l_end = 0U;
+        if (want_right && sBatchCount > 1) {
+            submit_batches_direct_ex(0, sBatchCount, &l_cmd_buf, &l_after0, &l_end);
+        } else {
+            submit_batches_direct();
+        }
 
-        if (sTopTargetRight && sFrameStereoSlider > 0.0f) {
+        if (want_right) {
             if (need_clear_right) {
                 C3D_RenderTargetClear(sTopTargetRight, C3D_CLEAR_COLOR, 0x000000FFU, 0);
             }
@@ -2378,7 +2401,21 @@ void pal_gfx_end_frame(void)
                 C3D_SetViewport(0, 40, 240, 320);
             }
             C3D_FVUnifSet(GPU_VERTEX_SHADER, sStereoLoc, -sFrameStereoSlider, 0.0f, 0.0f, 0.0f);
-            submit_batches_direct();
+            if (l_cmd_buf && l_end > l_after0 && sBatchCount > 1) {
+                /* Flush right-eye target, viewport, stereo uniform, and batch 0 via citro3d,
+                 * then replay batches 1..N-1 directly via GPUCMD_AddRawCommands (single memcpy). */
+                submit_batches_direct_ex(0, 1, NULL, NULL, NULL);
+                u32 *r_cmd_buf = NULL; u32 r_sz = 0, r_off = 0;
+                GPUCMD_GetBuffer(&r_cmd_buf, &r_sz, &r_off);
+                u32 replay_len = l_end - l_after0;
+                if (r_cmd_buf == l_cmd_buf && (r_off + replay_len) < r_sz) {
+                    GPUCMD_AddRawCommands(l_cmd_buf + l_after0, replay_len);
+                } else {
+                    submit_batches_direct_ex(1, sBatchCount, NULL, NULL, NULL);
+                }
+            } else {
+                submit_batches_direct();
+            }
         }
     }
 
