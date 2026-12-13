@@ -3624,9 +3624,9 @@ static int render_ot_packet_one(const u32 *pkt, int len)
                     }
                 }
                 float u_left  = (float)((int)u0 - (int)tex_u0) * inv_tw;
-                float u_right = (float)((int)u0 + (int)rw - (int)tex_u0) * inv_tw;
+                float u_right = ((float)((int)u0 + (int)rw - (int)tex_u0) - 0.01f) * inv_tw;
                 float v_top   = 1.0f - ((float)((int)v0 - (int)tex_v0) * inv_th);
-                float v_bot   = 1.0f - ((float)((int)v0 + (int)rh - (int)tex_v0) * inv_th);
+                float v_bot   = 1.0f - (((float)((int)v0 + (int)rh - (int)tex_v0) - 0.01f) * inv_th);
                 int start = sVtxCount;
                 GfxVtx *v = vbo + start;
                 emit_vbo_vtx_rgba(&v[0], x0, y0, rgba, u_left,  v_top);
