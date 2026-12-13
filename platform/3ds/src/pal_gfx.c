@@ -178,6 +178,11 @@ static bool sC3dReady = false;
 static bool sInFrame  = false;
 static C3D_RenderTarget *sTopTarget = NULL;
 static C3D_RenderTarget *sTopTargetRight = NULL;
+static bool sIsOld2DS = false;
+static bool sWide800Allowed = false;
+static bool sWide800Active = false;
+static int  sPoolTexH = 512;
+static float sPoolInvH = 1.0f / 512.0f;
 static float sFrameStereoSlider = 0.0f;
 static float sLastPolyDisp = 0.0f;
 static u16   sLastPolySz = 1000u;
@@ -534,6 +539,112 @@ static void apply_disp_projection(u16 w, u16 h, u16 vis_h)
     Mtx_OrthoTilt(&sOrthoProj, left, right, bottom, top, -1.0f, 1.0f, true);
 }
 
+static void detect_wide800_support(const PalConfig *cfg)
+{
+    sIsOld2DS = false;
+    sWide800Allowed = false;
+    if (!cfg || !cfg->enable_800px_2d) return;
+
+    if (R_SUCCEEDED(cfguInit())) {
+        u8 model = 0;
+        if (R_SUCCEEDED(CFGU_GetSystemModel(&model)) && model == CFG_MODEL_2DS) {
+            sIsOld2DS = true;
+        }
+        cfguExit();
+    }
+    sWide800Allowed = !sIsOld2DS;
+}
+
+static bool want_wide800_mode(void)
+{
+    if (!sWide800Allowed) return false;
+    const PalConfig *cfg = pal_get_config();
+    if (!cfg || !cfg->enable_stereo_3d) return true;
+    float slider = osGet3DSliderState();
+    return sWide800Active ? (slider <= 0.02f) : (slider <= 0.01f);
+}
+
+static void set_top_display_mode(bool wide800)
+{
+    if (sWide800Active == wide800 && sTopTarget != NULL) return;
+
+    C3D_FrameSync();
+    if (sTopTarget) {
+        C3D_RenderTargetDelete(sTopTarget);
+        sTopTarget = NULL;
+    }
+    if (sTopTargetRight) {
+        C3D_RenderTargetDelete(sTopTargetRight);
+        sTopTargetRight = NULL;
+    }
+
+    const PalConfig *cfg = pal_get_config();
+    if (wide800) {
+        gfxSet3D(false);
+        gfxSetWide(true);
+        sTopTarget = C3D_RenderTargetCreate(240, 800, GPU_RB_RGBA8, -1);
+        if (sTopTarget) {
+            C3D_RenderTargetSetOutput(sTopTarget, GFX_TOP, GFX_LEFT,
+                GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+                GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
+                GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+        }
+    } else {
+        gfxSetWide(false);
+        bool stereo = (cfg && cfg->enable_stereo_3d);
+        gfxSet3D(stereo);
+        sTopTarget = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, -1);
+        if (sTopTarget) {
+            C3D_RenderTargetSetOutput(sTopTarget, GFX_TOP, GFX_LEFT,
+                GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+                GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
+                GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+        }
+        if (stereo) {
+            sTopTargetRight = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, -1);
+            if (sTopTargetRight) {
+                C3D_RenderTargetSetOutput(sTopTargetRight, GFX_TOP, GFX_RIGHT,
+                    GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+                    GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
+                    GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+            }
+        }
+    }
+
+    sWide800Active = wide800;
+    sScissorDirty = true;
+    sClearTopFrames = 2;
+    sClearPoolMask = 0x07U;
+    sLastUsedPool = false;
+}
+
+static bool init_pool_targets(int tex_h)
+{
+    for (int i = 0; i < 3; i++) {
+        if (!C3D_TexInitVRAM(&sPoolTex[i], 256, (u16)tex_h, GPU_RGB565)) {
+            for (int j = 0; j < i; j++) {
+                if (sPoolTarget[j]) { C3D_RenderTargetDelete(sPoolTarget[j]); sPoolTarget[j] = NULL; }
+                C3D_TexDelete(&sPoolTex[j]);
+            }
+            return false;
+        }
+        C3D_TexSetFilter(&sPoolTex[i], GPU_NEAREST, GPU_NEAREST);
+        C3D_TexSetWrap(&sPoolTex[i], GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+        sPoolTarget[i] = C3D_RenderTargetCreateFromTex(&sPoolTex[i], GPU_TEXFACE_2D, 0, -1);
+        if (!sPoolTarget[i]) {
+            C3D_TexDelete(&sPoolTex[i]);
+            for (int j = 0; j < i; j++) {
+                if (sPoolTarget[j]) { C3D_RenderTargetDelete(sPoolTarget[j]); sPoolTarget[j] = NULL; }
+                C3D_TexDelete(&sPoolTex[j]);
+            }
+            return false;
+        }
+    }
+    sPoolTexH = tex_h;
+    sPoolInvH = 1.0f / (float)tex_h;
+    return true;
+}
+
 static void ensure_c3d_init(void)
 {
     if (sC3dReady) return;
@@ -542,22 +653,9 @@ static void ensure_c3d_init(void)
     ensure_tex_hash();
     init_psx5551_lut();
 
-    sTopTarget = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, -1);
-    C3D_RenderTargetSetOutput(sTopTarget, GFX_TOP, GFX_LEFT,
-        GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
-        GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
-        GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
-
     const PalConfig *cfg = pal_get_config();
-    if (cfg && cfg->enable_stereo_3d) {
-        sTopTargetRight = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, -1);
-        if (sTopTargetRight) {
-            C3D_RenderTargetSetOutput(sTopTargetRight, GFX_TOP, GFX_RIGHT,
-                GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
-                GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
-                GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
-        }
-    }
+    detect_wide800_support(cfg);
+    set_top_display_mode(want_wide800_mode());
 
     sVshaderDvlb = DVLB_ParseFile((u32 *)vshader_shbin, vshader_shbin_size);
     shaderProgramInit(&sShaderProg);
@@ -587,19 +685,12 @@ static void ensure_c3d_init(void)
     C3D_TexEnvSrc(&sTevPassthrough, C3D_Both, GPU_TEXTURE0, 0, 0);
     C3D_TexEnvFunc(&sTevPassthrough, C3D_Both, GPU_REPLACE);
 
-    bool pool_ok = true;
-    for (int i = 0; i < 3; i++) {
-        if (!C3D_TexInitVRAM(&sPoolTex[i], 256, 512, GPU_RGB565)) {
-            pool_ok = false;
-            break;
-        }
-        C3D_TexSetFilter(&sPoolTex[i], GPU_NEAREST, GPU_NEAREST);
-        C3D_TexSetWrap(&sPoolTex[i], GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
-        sPoolTarget[i] = C3D_RenderTargetCreateFromTex(&sPoolTex[i], GPU_TEXFACE_2D, 0, -1);
-        if (!sPoolTarget[i]) {
-            pool_ok = false;
-            break;
-        }
+    bool pool_ok = false;
+    if (sWide800Allowed) {
+        pool_ok = init_pool_targets(1024);
+    }
+    if (!pool_ok) {
+        pool_ok = init_pool_targets(512);
     }
     if (!pool_ok) {
         pal_3ds_log("[GFX] sPoolTex/sPoolTarget init failed; framebuffer post-FX disabled\n");
@@ -1311,16 +1402,17 @@ static void compute_cur_scissor(bool *out_on, u16 *out_l, u16 *out_t, u16 *out_r
     } else if (aw >= (int)sDispW - 2 && ah >= (int)sDispVisH - 2) {
         goto done;
     }
+    int top_w = sWide800Active ? 800 : 400;
     float span_x = sProjRight - sProjLeft;
     float span_y = sProjBottom - sProjTop;
     int l = (int)floorf((sProjBottom - (float)gy1) * 240.0f / span_y + 0.5f);
     int r = (int)ceilf((sProjBottom - (float)gy0) * 240.0f / span_y - 0.5f);
-    int t = (int)floorf((sProjRight - (float)gx1) * 400.0f / span_x + 0.5f);
-    int b = (int)ceilf((sProjRight - (float)gx0) * 400.0f / span_x - 0.5f);
+    int t = (int)floorf((sProjRight - (float)gx1) * (float)top_w / span_x + 0.5f);
+    int b = (int)ceilf((sProjRight - (float)gx0) * (float)top_w / span_x - 0.5f);
     if (l < 0) l = 0;
     if (r > 240) r = 240;
     if (t < 0) t = 0;
-    if (b > 400) b = 400;
+    if (b > top_w) b = top_w;
     if (r <= l || b <= t) {
         goto done;
     }
@@ -1355,12 +1447,13 @@ static inline bool is_psx_fb_tpage(u16 tpage, int min_u)
 
 static inline void fb_screen_to_uv(float sx, float sy, float *out_u, float *out_v)
 {
+    float top_w = sWide800Active ? 800.0f : 400.0f;
     float span_x = sProjRight - sProjLeft;
     float span_y = sProjBottom - sProjTop;
     float px = (sProjBottom - sy) * (240.0f / span_y);
-    float py = (sProjRight  - sx) * (400.0f / span_x);
+    float py = (sProjRight  - sx) * (top_w / span_x);
     *out_u = px * (1.0f / 256.0f);
-    *out_v = py * (1.0f / 512.0f);
+    *out_v = py * sPoolInvH;
 }
 
 static void record_batch_ex(int start, int nverts, int target_blend, int target_tev, C3D_Tex *target_tex, bool use_scissor)
@@ -1556,6 +1649,12 @@ void pal_gfx_begin_frame(void)
     pal_apt_check();
     ensure_c3d_init();
     if (sInFrame) return;
+    if (sWide800Allowed) {
+        bool want_wide = want_wide800_mode();
+        if (want_wide != sWide800Active) {
+            set_top_display_mode(want_wide);
+        }
+    }
     sInFrame = true;
     sFrameCounter++;
     sFrameFbBuf = (sDispX >= 320 || sDispY >= 240) ? 1 : 0;
@@ -1688,7 +1787,7 @@ void pal_gfx_end_frame(void)
             }
             C3D_FrameDrawOn(sTopTarget);
             if (pillar43) {
-                C3D_SetViewport(0, 40, 240, 320);
+                C3D_SetViewport(0, sWide800Active ? 80 : 40, 240, sWide800Active ? 640 : 320);
             }
             C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
             C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
@@ -1799,8 +1898,9 @@ void pal_gfx_end_frame(void)
                    : ((hcfg->max_mid_snaps_3d > 0) ? hcfg->max_mid_snaps_3d : 2);
         int max_mid_snaps = (sStatPoly > poly_thresh) ? cap_3d : 32;
 
+        int top_w = sWide800Active ? 800 : 400;
         C3D_FrameDrawOn(sPoolTarget[active_slot]);
-        C3D_SetViewport(0, 0, 240, 400);
+        C3D_SetViewport(0, 0, 240, top_w);
         if (sClearPoolMask & (1U << active_slot)) {
             C3D_RenderTargetClear(sPoolTarget[active_slot], C3D_CLEAR_COLOR, 0x000000FFU, 0);
             sClearPoolMask &= (u8)~(1U << active_slot);
@@ -1826,7 +1926,7 @@ void pal_gfx_end_frame(void)
                 if (snap_slot < 0 || (non_self_dirty && mid_snaps < max_mid_snaps)) {
                     int dst_slot = sScratchSlot;
                     C3D_FrameDrawOn(sPoolTarget[dst_slot]);
-                    C3D_SetViewport(0, 0, 240, 400);
+                    C3D_SetViewport(0, 0, 240, top_w);
                     C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
                     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
                     C3D_TexBind(0, &sPoolTex[active_slot]);
@@ -1891,7 +1991,7 @@ void pal_gfx_end_frame(void)
         }
         C3D_FrameDrawOn(sTopTarget);
         if (pillar43) {
-            C3D_SetViewport(0, 40, 240, 320);
+            C3D_SetViewport(0, sWide800Active ? 80 : 40, 240, sWide800Active ? 640 : 320);
         }
         C3D_FVUnifSet(GPU_VERTEX_SHADER, sStereoLoc, 0.0f, 0.0f, 0.0f, 0.0f);
         C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
@@ -1959,7 +2059,7 @@ void pal_gfx_end_frame(void)
         }
         C3D_FrameDrawOn(sTopTarget);
         if (pillar43) {
-            C3D_SetViewport(0, 40, 240, 320);
+            C3D_SetViewport(0, sWide800Active ? 80 : 40, 240, sWide800Active ? 640 : 320);
         }
         C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
         C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);

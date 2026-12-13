@@ -17,6 +17,8 @@ This release updates the **Universal Runner** (`runner.cia` / `runner.3dsx`) wit
 
 ## Highlights
 
+- **800px Wide 2D Mode (`enable_800px_2d`):** Automatically switches the top screen to native `800×240` high-resolution 2D mode whenever the 3D slider is off (on 3DS / New 3DS / New 2DS XL; guarded against Old 2DS), and seamlessly switches back to `400×240` Stereoscopic 3D when the slider is raised.
+- **SPU Non-Looping-Only KON Latch Fix:** Limits the same-cycle KON-over-KOFF latch to non-looping voices, fixing the stuck boot tone while preserving cutscene narration/voice.
 - **ABI v1.2 — Hardware Stereoscopic 3D Slider:** Appended `pal_get_3d_slider` (import index `39`) to `Ps1RunnerApi`, so per-game `hooks.p2c` modules can read the physical 3D slider position and render depth-aware stereoscopic views. Backwards-compatible with ABI v1.0 / v1.1 `game.p2c` payloads.
 - **Stereoscopic 3D rendering support:** Right-eye presentation pass and GTE depth-cache fallback so 3D scenes render correctly in stereo, including 2D-in-3D elements.
 - **SPU KON/KOFF same-cycle priority fix:** Key-on now correctly wins over key-off when both occur in the same SPU register write, so cutscene narration/voice (voice 0) is no longer silenced.

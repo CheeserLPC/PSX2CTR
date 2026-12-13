@@ -55,6 +55,7 @@ typedef struct {
     bool        enable_aspect_toggle; /* Opt-in built-in bottom-screen DISPLAY (STRETCH/4:3) button */
     PalUiTheme  ui_theme;
     PalGfxHeuristics gfx;
+    bool        enable_800px_2d;    /* Enable 800x240 wide top-screen mode when 3D slider is off (ignored on Old 2DS) */
 } PalConfig;
 
 /* Games override this weak function in game_hooks.c to customize SDK behavior. */
