@@ -16,8 +16,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-TOOLS_DIR = Path(__file__).resolve().parent
-SDK_DIR = TOOLS_DIR.parent
+TESTS_DIR = Path(__file__).resolve().parent
+SDK_DIR = TESTS_DIR.parent
+TOOLS_DIR = SDK_DIR / "tools"
 OTA_SIGN = TOOLS_DIR / "ota_sign.py"
 
 
@@ -110,7 +111,7 @@ def main() -> int:
             run([
                 cc, "-O2", "-Wall", "-Wextra",
                 f"-I{loader_dir}",
-                str(TOOLS_DIR / "test_ota_c.c"),
+                str(TESTS_DIR / "test_ota_c.c"),
                 str(loader_dir / "pal_ed25519.c"),
                 str(loader_dir / "pal_ota_verify.c"),
                 "-o", str(c_bin),

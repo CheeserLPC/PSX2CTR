@@ -1,9 +1,9 @@
 /*
  * Standalone C test harness for pal_ed25519.c and pal_ota_verify.c.
  * Compile on host:
- *   cc -O2 -Wall -Wextra -Iplatform/3ds/loader tools/test_ota_c.c \
+ *   cc -O2 -Wall -Wextra -Iplatform/3ds/loader tests/test_ota_c.c \
  *      platform/3ds/loader/pal_ed25519.c platform/3ds/loader/pal_ota_verify.c -o test_ota_c
- * Or called from tools/test_ota.py with paths to signed test manifests.
+ * Or called from tests/test_ota.py with paths to signed test manifests.
  */
 
 #include "pal_ed25519.h"

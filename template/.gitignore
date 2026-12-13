@@ -1,0 +1,28 @@
+# Copyrighted inputs, lifted C sources, and build outputs
+discs/
+assets/
+src/recomp*/
+build*/
+
+# Compiled binaries, payloads, and intermediate objects
+*.3dsx
+*.cia
+*.elf
+*.p2c
+*.smdh
+*.o
+*.d
+*.s
+*.shbin
+
+# Disc images, memory cards, logs, and signing keys
+*.bin
+*.cue
+*.iso
+*.mcr
+*.log
+*.key
+
+# Python caches
+__pycache__/
+*.pyc

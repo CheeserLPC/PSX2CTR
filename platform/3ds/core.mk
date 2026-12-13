@@ -1,21 +1,31 @@
 # Reusable New 3DS static-recompilation build rules for PSX2CTR.
 #
 # Include this file from a per-game Makefile after setting:
-#   SDK_DIR     := path/to/PSX2CTR          (auto-detected if omitted)
-#   TARGET_NAME := my_game                  (default: ps1_game)
-#   RECOMP_DIR  := src/recomp               (default: src/recomp)
-#   OVL_DIR     := src/recomp/overlays      (optional; skipped if empty/missing)
-#   EXE_SRC     := assets/disc1/SLUS_000.00 (optional primary PS-X EXE to embed)
-#   GAME_HOOKS  := game_hooks.c             (optional weak hook overrides)
-#   GAME_SRCS   :=                          (optional additional game C files)
-#   BUILD_DIR   := build-3ds                (default: build-3ds)
+#   SDK_DIR         := path/to/PSX2CTR          (auto-detected if omitted)
+#   TESTING_DIR     := ../MyGame-PSX2CTR-Testing (optional external asset/build workspace)
+#   BUILD_MODE      := monolithic               (monolithic | runner | payload | hooks)
+#   TARGET_NAME     := my_game                  (default: ps1_game)
+#   APP_TITLE       := My PS1 Game              (optional SMDH title for monolithic .3dsx)
+#   APP_DESCRIPTION := A PSX2CTR Recompilation  (optional SMDH description)
+#   APP_AUTHOR      := YourName                 (optional SMDH author)
+#   RECOMP_DIR      := src/recomp               (default: src/recomp)
+#   OVL_DIR         := src/recomp/overlays      (optional; skipped if empty/missing)
+#   EXE_SRC         := assets/disc1/SLUS_000.00 (optional primary PS-X EXE to embed/pack)
+#   GAME_HOOKS      := game_hooks.c             (optional weak hook overrides)
+#   GAME_SRCS       :=                          (optional additional game C files)
+#   BUILD_DIR       := build-3ds                (default: build-3ds)
 #
-# Optional multi-EXE (unified multi-disc), hot-overlay & debug knobs:
+# Optional multi-EXE, tuning, split-payload & debug knobs:
 #   EXTRA_RECOMP_DIRS := src/recomp_disc2
 #   EXTRA_OVL_DIRS    := src/recomp_disc2/overlays
 #   EXTRA_EXE_SRCS    := assets/disc2/SLUS_000.01
-#   HOT_OVERLAYS      := ovl_heavy1 ovl_heavy2 (compile listed overlays with -O2 -DPS1_INLINE_MEM)
-#   DEBUG_LOG         := 1                  (logs pal_3ds_log to sdmc:/<game_id>/<game_id>_log.txt)
+#   HOT_OVERLAYS      := ovl_heavy1 ovl_heavy2  (compile listed overlays with -O2 -DPS1_INLINE_MEM)
+#   FAST_R32_UNITS    := recomp_01 recomp_06    (enable -DPS1_FAST_R32 on listed recomp units)
+#   GAME_CFLAGS       += -DP2C_OVL_LOAD_ADDR=0x800C0000u  (fallback overlay base for split builds)
+#   DEBUG_LOG         := 1                      (logs pal_3ds_log to sdmc:/.../log; auto-tracked)
+#   RUNNER_VERSION    := 0.1.2-beta             (Universal Runner version string for OTA)
+#   OTA_DEV_PUBKEY    := <64-hex>               (override baked-in Ed25519 OTA public key)
+#   OTA_MANIFEST_URL  := https://...            (override Runner OTA manifest URL)
 
 SDK_DIR     ?= $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))/../..
 DEVKITPRO   ?= C:/devkitPro
@@ -55,9 +65,17 @@ DEBUG_LOG   ?= 0
 
 ARCH        := -march=armv6k -mtune=mpcore -mfpu=vfp -mfloat-abi=hard -marm
 COMMON_DEF  := -D__3DS__ -DNEW3DS $(if $(filter 1,$(DEBUG_LOG)),-DDEBUG_LOG=1,)
-RUNNER_VERSION   ?= 0.1.1-beta
+RUNNER_VERSION   ?= 0.1.2-beta
 OTA_DEV_PUBKEY   ?=
 OTA_MANIFEST_URL ?=
+
+# Track compile-time flag changes (e.g. toggling DEBUG_LOG=1/0) so runtime,
+# PAL, loader, and game-hook objects rebuild automatically without stale objs.
+BUILD_FLAGS_SIG  := DEBUG_LOG=$(DEBUG_LOG)|BUILD_MODE=$(BUILD_MODE)|RUNNER_VERSION=$(RUNNER_VERSION)|OTA_DEV_PUBKEY=$(OTA_DEV_PUBKEY)|OTA_MANIFEST_URL=$(OTA_MANIFEST_URL)
+BUILD_FLAGS_FILE := $(OBJ_DIR)/.build_flags
+ifeq ($(filter clean,$(MAKECMDGOALS)),)
+$(shell mkdir -p "$(OBJ_DIR)"; printf '%s\n' '$(BUILD_FLAGS_SIG)' > "$(BUILD_FLAGS_FILE).tmp"; cmp -s "$(BUILD_FLAGS_FILE).tmp" "$(BUILD_FLAGS_FILE)" 2>/dev/null && rm -f "$(BUILD_FLAGS_FILE).tmp" || mv -f "$(BUILD_FLAGS_FILE).tmp" "$(BUILD_FLAGS_FILE)")
+endif
 
 ifeq ($(BUILD_MODE),runner)
 COMMON_DEF  += -DPS1_SPLIT_RUNNER -DCURL_STATICLIB -DPAL_RUNNER_VERSION=\"$(RUNNER_VERSION)\"
@@ -123,7 +141,7 @@ sanitize_tag = $(subst ..,up,$(subst /,_,$(subst \,_,$(subst :,_,$(1)))))
 
 GAME_OBJS :=
 define GAME_SRC_RULE
-$(OBJ_DIR)/game/$(call sanitize_tag,$(1)).o: $(1)
+$(OBJ_DIR)/game/$(call sanitize_tag,$(1)).o: $(1) $(BUILD_FLAGS_FILE)
 	@mkdir -p $$(dir $$@)
 	$(CC) $$(filter-out -O2,$$(CFLAGS_GAME)) -O3 -c $$< -o $$@
 GAME_OBJS += $(OBJ_DIR)/game/$(call sanitize_tag,$(1)).o
@@ -273,7 +291,7 @@ $(HOOKS_P2C): $(HOOKS_ELF) $(SDK_DIR)/tools/p2c_pack.py
 
 # --- Split loader & P2C CRT compile rules ---
 
-$(OBJ_DIR)/loader/%.o: $(SDK_DIR)/platform/3ds/loader/%.c
+$(OBJ_DIR)/loader/%.o: $(SDK_DIR)/platform/3ds/loader/%.c $(BUILD_FLAGS_FILE)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_PAL) -c $< -o $@
 
@@ -281,15 +299,15 @@ $(OBJ_DIR)/loader/%.o: $(SDK_DIR)/platform/3ds/loader/%.s
 	@mkdir -p $(dir $@)
 	$(AS) $(ARCH) -c $< -o $@
 
-$(OBJ_DIR)/p2c/ps1_module_host.o: $(SDK_DIR)/runtime/p2c/ps1_module_host.c
+$(OBJ_DIR)/p2c/ps1_module_host.o: $(SDK_DIR)/runtime/p2c/ps1_module_host.c $(BUILD_FLAGS_FILE)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_PAL) -c $< -o $@
 
-$(OBJ_DIR)/p2c/ps1_module_payload.o: $(SDK_DIR)/runtime/p2c/ps1_module_payload.c
+$(OBJ_DIR)/p2c/ps1_module_payload.o: $(SDK_DIR)/runtime/p2c/ps1_module_payload.c $(BUILD_FLAGS_FILE)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_GAME) -c $< -o $@
 
-$(OBJ_DIR)/p2c/ps1_module_hooks.o: $(SDK_DIR)/runtime/p2c/ps1_module_hooks.c
+$(OBJ_DIR)/p2c/ps1_module_hooks.o: $(SDK_DIR)/runtime/p2c/ps1_module_hooks.c $(BUILD_FLAGS_FILE)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_GAME) -c $< -o $@
 
@@ -320,11 +338,11 @@ endif
 $(TARGET_ELF): $(ALL_OBJS)
 	$(CC) $(ALL_OBJS) $(LDFLAGS) $(LIBS) -o $@
 
-$(OBJ_DIR)/runtime/%.o: $(SDK_DIR)/runtime/%.c
+$(OBJ_DIR)/runtime/%.o: $(SDK_DIR)/runtime/%.c $(BUILD_FLAGS_FILE)
 	@mkdir -p $(dir $@)
 	$(CC) $(filter-out -O2,$(CFLAGS_GAME)) -O3 -c $< -o $@
 
-$(OBJ_DIR)/pal/%.o: $(SDK_DIR)/platform/3ds/src/%.c
+$(OBJ_DIR)/pal/%.o: $(SDK_DIR)/platform/3ds/src/%.c $(BUILD_FLAGS_FILE)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_PAL) -c $< -o $@
 
