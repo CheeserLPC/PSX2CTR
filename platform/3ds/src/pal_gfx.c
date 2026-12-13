@@ -2374,10 +2374,8 @@ void pal_gfx_end_frame(void)
         }
     } else {
         bool pillar43 = (pal_gfx_get_aspect_mode() == PAL_ASPECT_PILLAR43);
-        if (pillar43 || sClearTopFrames > 0 || !sPoolReady) {
-            C3D_RenderTargetClear(sTopTarget, C3D_CLEAR_COLOR, 0x000000FFU, 0);
-            if (sClearTopFrames > 0) sClearTopFrames--;
-        }
+        C3D_RenderTargetClear(sTopTarget, C3D_CLEAR_COLOR, 0x000000FFU, 0);
+        if (sClearTopFrames > 0) sClearTopFrames--;
         C3D_FrameDrawOn(sTopTarget);
         if (pillar43) {
             C3D_SetViewport(0, sWide800Active ? 80 : 40, 240, sWide800Active ? 640 : 320);
