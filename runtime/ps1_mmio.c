@@ -95,6 +95,8 @@ typedef struct {
     u32 counter;
     u32 mode;
     u32 target;
+    u32 accum;
+    u8  oneshot_fired;
 } Ps1Timer;
 
 static struct {
@@ -216,6 +218,47 @@ void ps1_cd_set_boot_disc(int disc_num) {
 
 int ps1_cd_get_disc(void) {
     return (g_mmio.cd_disc_num >= 1 && g_mmio.cd_disc_num <= 4) ? g_mmio.cd_disc_num : s_boot_disc_num;
+}
+
+void ps1_mmio_tick_timers_vblank(u32 out_fires[3]) {
+    for (u32 idx = 0u; idx < 3u; idx++) {
+        out_fires[idx] = 0u;
+        if (!(g_mmio.i_mask & (1u << (4u + idx)))) continue;
+        Ps1Timer *t = &g_mmio.timer[idx];
+        u32 mode = t->mode;
+        if ((mode & 0x30u) == 0u) continue; /* Neither target nor overflow IRQ enabled */
+        if (idx == 2u && (mode & 1u)) {
+            u32 sm = (mode >> 1) & 3u;
+            if (sm == 0u || sm == 3u) continue; /* Timer 2 stopped */
+        }
+
+        u32 ticks_per_vbl;
+        if (idx == 2u) {
+            ticks_per_vbl = (mode & 0x200u) ? 70560u : 564480u; /* sysclk/8 or sysclk */
+        } else if (idx == 1u) {
+            ticks_per_vbl = (mode & 0x100u) ? 263u : 564480u;   /* HBlank or sysclk */
+        } else {
+            ticks_per_vbl = (mode & 0x100u) ? 897619u : 564480u; /* dotclk or sysclk */
+        }
+
+        u32 period = ((mode & 0x08u) && t->target > 0u) ? t->target : 0x10000u;
+        t->accum += ticks_per_vbl;
+        u32 fires = t->accum / period;
+        t->accum %= period;
+        t->counter = t->accum & 0xFFFFu;
+
+        if ((mode & 0x40u) == 0u) {
+            /* One-shot IRQ mode */
+            if (t->oneshot_fired) {
+                fires = 0u;
+            } else if (fires > 0u) {
+                fires = 1u;
+                t->oneshot_fired = 1u;
+            }
+        }
+        if (fires > 64u) fires = 64u;
+        out_fires[idx] = fires;
+    }
 }
 
 void ps1_mmio_init(Ps1Cpu *cpu) {
@@ -1720,9 +1763,17 @@ void ps1_mmio_write(Ps1Cpu *cpu, u32 phys_addr, u32 val, int size) {
         u32 idx = (phys_addr - 0x1F801100u) >> 4;
         if (idx < 3u) {
             u32 reg = phys_addr & 0xCu;
-            if (reg == 0x0u) g_mmio.timer[idx].counter = val & 0xFFFFu;
-            else if (reg == 0x4u) g_mmio.timer[idx].mode = val & 0xFFFFu;
-            else if (reg == 0x8u) g_mmio.timer[idx].target = val & 0xFFFFu;
+            if (reg == 0x0u) {
+                g_mmio.timer[idx].counter = val & 0xFFFFu;
+                g_mmio.timer[idx].accum = val & 0xFFFFu;
+            } else if (reg == 0x4u) {
+                g_mmio.timer[idx].mode = val & 0xFFFFu;
+                g_mmio.timer[idx].counter = 0u;
+                g_mmio.timer[idx].accum = 0u;
+                g_mmio.timer[idx].oneshot_fired = 0u;
+            } else if (reg == 0x8u) {
+                g_mmio.timer[idx].target = val & 0xFFFFu;
+            }
         }
         return;
     }

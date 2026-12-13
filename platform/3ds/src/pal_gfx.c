@@ -1299,14 +1299,32 @@ static inline void emit_vbo_vtx(GfxVtx *dst, float x, float y, u8 r, u8 g, u8 b,
     emit_vbo_vtx_rgba(dst, x, y, pack_rgba(r, g, b, a), u, v);
 }
 
+static inline int fb_buf1_x(void)
+{
+    int dw = (sDispW > 0) ? (int)sDispW : 320;
+    return (dw <= 512) ? dw : 0;
+}
+
 static inline int cur_fb_x(void)
 {
-    return (sDrawAreaX0 >= 320) ? 320 : 0;
+    int bx1 = fb_buf1_x();
+    return (bx1 > 0 && sDrawAreaX0 >= bx1) ? bx1 : 0;
 }
 
 static inline int cur_fb_y(void)
 {
     return (sDrawAreaY0 >= 240) ? 240 : 0;
+}
+
+static inline int cur_disp_buf(void)
+{
+    int bx1 = fb_buf1_x();
+    return ((bx1 > 0 && (int)sDispX >= bx1) || sDispY >= 240) ? 1 : 0;
+}
+
+static inline int cur_draw_buf(void)
+{
+    return (cur_fb_x() > 0 || cur_fb_y() >= 240) ? 1 : 0;
 }
 
 static void mark_disp_vram_dirty(int ix, int iy, int iw, int ih)
@@ -1657,7 +1675,7 @@ void pal_gfx_begin_frame(void)
     }
     sInFrame = true;
     sFrameCounter++;
-    sFrameFbBuf = (sDispX >= 320 || sDispY >= 240) ? 1 : 0;
+    sFrameFbBuf = cur_disp_buf();
     sFrameFbBufSet = false;
     sFrameUsedVramBlit = false;
 
@@ -1729,7 +1747,7 @@ static void pace_target_fps(void)
 
 void pal_gfx_end_frame(void)
 {
-    int disp_buf = (sDispX >= 320 || sDispY >= 240) ? 1 : 0;
+    int disp_buf = cur_disp_buf();
     int target_buf = (sInFrame && sFrameFbBufSet) ? sFrameFbBuf : disp_buf;
     if (!sInFrame && sDispEnabled && (sDispBufDirty[disp_buf] || sDispFlipDirty)) {
         pal_gfx_begin_frame();
@@ -1902,7 +1920,7 @@ void pal_gfx_end_frame(void)
         C3D_FrameDrawOn(sPoolTarget[active_slot]);
         C3D_SetViewport(0, 0, 240, top_w);
         if (sClearPoolMask & (1U << active_slot)) {
-            C3D_RenderTargetClear(sPoolTarget[active_slot], C3D_CLEAR_COLOR, 0x000000FFU, 0);
+            C3D_RenderTargetClear(sPoolTarget[active_slot], C3D_CLEAR_COLOR, 0x00000000U, 0);
             sClearPoolMask &= (u8)~(1U << active_slot);
         }
 
@@ -2302,13 +2320,14 @@ void pal_gfx_clear_image(u16 x, u16 y, u16 w, u16 h, u8 r, u8 g, u8 b)
     }
     invalidate_vram_rect_ex(ix, iy, iw, ih, clear_zero);
     if (clear_zero) {
-        if (ix <= 0 && ix + iw >= 320 && iy <= 0 && iy + ih >= 224) {
+        int dw = (sDispW > 0) ? (int)sDispW : 320;
+        if (ix <= 0 && ix + iw >= dw && iy <= 0 && iy + ih >= 224) {
             sDispBufDirty[0] = false;
             sDispDirtyY0[0] = 240;
             sDispDirtyY1[0] = 0;
         }
-        if (((ix <= 320 && ix + iw >= 640 && iy <= 0 && iy + ih >= 224)) ||
-            ((sDispY >= 240 || cur_fb_y() >= 240) && ix <= 0 && ix + iw >= 320 && iy <= 240 && iy + ih >= 464)) {
+        if (((dw <= 512 && ix <= dw && ix + iw >= dw * 2 && iy <= 0 && iy + ih >= 224)) ||
+            ((sDispY >= 240 || cur_fb_y() >= 240) && ix <= 0 && ix + iw >= dw && iy <= 240 && iy + ih >= 464)) {
             sDispBufDirty[1] = false;
             sDispDirtyY0[1] = 240;
             sDispDirtyY1[1] = 0;
@@ -2628,10 +2647,10 @@ void pal_gfx_gp1(u32 word)
             sDmaDir = word & 3U;
             break;
         case 0x05: { /* Display VRAM start */
-            int old_buf = (sDispX >= 320 || sDispY >= 240) ? 1 : 0;
+            int old_buf = cur_disp_buf();
             sDispX = (u16)(word & 0x3FFU);
             sDispY = (u16)((word >> 10) & 0x1FFU);
-            int new_buf = (sDispX >= 320 || sDispY >= 240) ? 1 : 0;
+            int new_buf = cur_disp_buf();
             if (new_buf != old_buf &&
                 (sBufHadVramBlit[0] || sBufHadVramBlit[1] || sDispBufDirty[0] || sDispBufDirty[1])) {
                 sDispFlipDirty = true;
@@ -2783,7 +2802,7 @@ static int render_ot_packet_one(const u32 *pkt, int len)
     }
 
     if (!sFrameFbBufSet && (cmd == 0x02U || (cmd >= 0x20U && cmd <= 0x7FU))) {
-        sFrameFbBuf = (cur_fb_x() >= 320 || cur_fb_y() >= 240) ? 1 : 0;
+        sFrameFbBuf = cur_draw_buf();
         sFrameFbBufSet = true;
     }
     if (cmd >= 0x20U && cmd <= 0x7FU) {
@@ -3392,7 +3411,7 @@ int pal_gfx_has_dirty_dispbuf(void)
 {
     int d = sGfxExtraDirty ? 1 : 0;
     sGfxExtraDirty = false;
-    int disp_buf = (sDispX >= 320 || sDispY >= 240) ? 1 : 0;
+    int disp_buf = cur_disp_buf();
     if (sDispEnabled && (sDispBufDirty[disp_buf] || sDispFlipDirty)) {
         return 1;
     }
@@ -3408,7 +3427,7 @@ void pal_gfx_dma2_ram_to_gpu(const u32 *words, u32 count)
         if (!sInFrame) {
             pal_gfx_begin_frame();
         }
-        int cur_buf = (cur_fb_x() >= 320 || cur_fb_y() >= 240) ? 1 : 0;
+        int cur_buf = cur_draw_buf();
         if (!sFrameFbBufSet && cmd >= 0x20U && cmd <= 0x7FU) {
             sFrameFbBuf = cur_buf;
             sFrameFbBufSet = true;

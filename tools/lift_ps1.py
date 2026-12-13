@@ -534,6 +534,8 @@ class MipsLifter:
         # and registers that save $ra (`r31`) for alternate-register returns (`jr r7`/`jr r15`).
         lui_regs: dict[int, tuple[int, int]] = {}
         inline_bases: set[int] = set()
+        intra_addr_regs: dict[int, tuple[int, int, str]] = {}
+        ra_targets: set[int] = set()
         saved_ra_regs: set[int] = set()
         for addr in range(fstart, fend, 4):
             w = self.rd32(addr)
@@ -545,6 +547,7 @@ class MipsLifter:
                     saved_ra_regs.add(rd)
             if op == 15:  # lui
                 lui_regs[rt] = (imm << 16, addr)
+                intra_addr_regs.pop(rt, None)
             elif op in (9, 13) and rs in lui_regs and addr - lui_regs[rs][1] <= 24:
                 hi = lui_regs[rs][0]
                 val = ((hi + s16(imm)) & 0xFFFFFFFF) if op == 9 else (hi | imm)
@@ -552,6 +555,17 @@ class MipsLifter:
                     if not (val > fstart and is_branch_or_jump(self.rd32(val - 4))):
                         switch_set.add(val)
                         inline_bases.add(val)
+                        intra_addr_regs[rt] = (val, addr, "const")
+                        if rt == 31:
+                            ra_targets.add(val)
+            elif op == 0 and fn in (34, 35) and rd != 0:  # sub / subu (Duff's device backward computed jump)
+                if rs in intra_addr_regs and addr - intra_addr_regs[rs][1] <= 32:
+                    intra_addr_regs[rd] = (intra_addr_regs[rs][0], addr, "sub")
+            elif op == 0 and fn in (32, 33) and rd != 0:  # add / addu (forward computed jump)
+                if rs in intra_addr_regs and addr - intra_addr_regs[rs][1] <= 32:
+                    intra_addr_regs[rd] = (intra_addr_regs[rs][0], addr, "add")
+                elif rt in intra_addr_regs and addr - intra_addr_regs[rt][1] <= 32:
+                    intra_addr_regs[rd] = (intra_addr_regs[rt][0], addr, "add")
             elif op == 0 and fn == 8 and rs != 31:  # jr rs (non-$ra)
                 base = addr + 8
                 if base in inline_bases and base < fend:
@@ -569,9 +583,25 @@ class MipsLifter:
                         for ta in range(base, table_end, 4):
                             if not (ta > fstart and is_branch_or_jump(self.rd32(ta - 4))):
                                 switch_set.add(ta)
+                if rs in intra_addr_regs and addr - intra_addr_regs[rs][1] <= 32:
+                    cbase, _, ckind = intra_addr_regs[rs]
+                    if ckind == "sub" and base <= cbase < fend and (cbase - base) <= 512:
+                        for ta in range(base, cbase + 4, 4):
+                            if not (ta > fstart and is_branch_or_jump(self.rd32(ta - 4))):
+                                switch_set.add(ta)
+                    elif ckind == "add" and base <= cbase < fend:
+                        scan_end = min(fend, cbase + 512)
+                        for ta in range(cbase, scan_end, 4):
+                            if not (ta > fstart and is_branch_or_jump(self.rd32(ta - 4))):
+                                switch_set.add(ta)
 
         switch_targets = sorted(switch_set)
         labels.update(switch_targets)
+        if ra_targets:
+            ra_cases = " ".join(f"case 0x{a:08X}u: goto L_{a:08X};" for a in sorted(ra_targets))
+            tail_ret_c = f"switch (cpu->r[31]) {{ {ra_cases} default: return; }}"
+        else:
+            tail_ret_c = "return;"
 
         for addr in range(fstart, fend, 4):
             w = self.rd32(addr)
@@ -608,10 +638,10 @@ class MipsLifter:
                         lines.append(f"    goto L_{t:08X};")
                     elif t in func_set:
                         lines.append(f"    {delay_c}")
-                        lines.append(f"    {self.prefix}sub_{t:08X}(cpu); return;")
+                        lines.append(f"    {self.prefix}sub_{t:08X}(cpu); {tail_ret_c}")
                     else:
                         lines.append(f"    {delay_c}")
-                        lines.append(f"    ps1_call_indirect(cpu, 0x{t:08X}u); return;")
+                        lines.append(f"    ps1_call_indirect(cpu, 0x{t:08X}u); {tail_ret_c}")
                 elif op == 3:  # jal
                     t = ((addr + 4) & 0xF0000000) | (target << 2)
                     lines.append(f"    cpu->r[31] = 0x{addr + 8:08X}u;")
@@ -680,9 +710,9 @@ class MipsLifter:
                     if fstart <= t < fend:
                         lines.append(f"      if (_c) goto L_{t:08X};")
                     elif t in func_set:
-                        lines.append(f"      if (_c) {{ {self.prefix}sub_{t:08X}(cpu); return; }}")
+                        lines.append(f"      if (_c) {{ {self.prefix}sub_{t:08X}(cpu); {tail_ret_c} }}")
                     else:
-                        lines.append(f"      if (_c) {{ ps1_call_indirect(cpu, 0x{t:08X}u); return; }}")
+                        lines.append(f"      if (_c) {{ ps1_call_indirect(cpu, 0x{t:08X}u); {tail_ret_c} }}")
                     lines.append("    }")
 
                 if delay_addr in labels and delay_addr < fend:

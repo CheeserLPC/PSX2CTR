@@ -187,6 +187,7 @@ void ps1_spu_tick(Ps1Cpu *cpu);
 int  ps1_mmio_consume_gfx_dirty(void);
 extern u8 g_ps1_has_pending_ot;
 void ps1_mmio_flush_pending_ot(Ps1Cpu *cpu);
+void ps1_mmio_tick_timers_vblank(u32 out_fires[3]);
 extern int g_ps1_dma_irq_depth;
 void ps1_dma_irq_dispatch(Ps1Cpu *cpu);
 

@@ -467,6 +467,30 @@ void ps1_pump_vblank(Ps1Cpu *cpu) {
         ps1_call_indirect(cpu, vbl_cb);
     }
 
+    /* Deliver any enabled Root Counter (TMR0..2) timer interrupts accumulated over this VBlank */
+    {
+        u32 tmr_fires[3];
+        ps1_mmio_tick_timers_vblank(tmr_fires);
+        for (u32 ti = 0u; ti < 3u; ti++) {
+            u32 nf = tmr_fires[ti];
+            if (nf == 0u) continue;
+            u32 cls = 0xF2000000u + ti;
+            int has_evt = 0;
+            for (int ei = 0; ei < MAX_BIOS_EVENTS; ei++) {
+                Ps1Event *e = &g_bios.events[ei];
+                if (e->active && e->enabled && e->class_id == cls && e->spec == 0x0002u) {
+                    has_evt = 1;
+                    break;
+                }
+            }
+            if (has_evt) {
+                for (u32 k = 0u; k < nf; k++) {
+                    bios_deliver_event(cpu, cls, 0x0002u);
+                }
+            }
+        }
+    }
+
     static u32 s_stale_vbls = 0;
     static u32 s_prev_ot_cnt = 0;
     extern u32 pal_gfx_get_ot_count(void) __attribute__((weak));
