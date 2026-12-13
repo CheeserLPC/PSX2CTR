@@ -1854,7 +1854,6 @@ void pal_gfx_begin_frame(void)
         }
     }
     sInFrame = true;
-    sFrameCounter++;
     sFrameFbBuf = cur_disp_buf();
     sFrameFbBufSet = false;
     sFrameUsedVramBlit = false;
@@ -2421,6 +2420,7 @@ void pal_gfx_end_frame(void)
     }
 
     C3D_FrameEnd(0);
+    sFrameCounter++;
     ps1_gte_next_frame();
     sVboIdx = (sVboIdx + 1) % VBO_BUF_COUNT;
 #ifdef DEBUG_LOG

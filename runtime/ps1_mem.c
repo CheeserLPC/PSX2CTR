@@ -86,6 +86,14 @@ u8 ps1_r8(Ps1Cpu *cpu, u32 addr) {
         return cpu->scratch[phys & PS1_SCRATCH_MASK];
     }
     if (phys >= 0x1F801000u && phys < 0x1F803000u) {
+        static u32 s_r8_mmio = 0;
+        if ((++s_r8_mmio & 0x3FFFu) == 0u) {
+            extern void pal_apt_check(void) __attribute__((weak));
+            extern void ps1_pump_audio(Ps1Cpu *cpu);
+            if (pal_apt_check) pal_apt_check();
+            ps1_pump_audio(cpu);
+            ps1_pump_vblank(cpu);
+        }
         return (u8)ps1_mmio_read(cpu, phys, 1);
     }
     return 0;
@@ -101,12 +109,34 @@ u16 ps1_r16(Ps1Cpu *cpu, u32 addr) {
         ps1_bios_refresh_pad(cpu);
     }
     if (__builtin_expect(phys < 0x00800000u, 1)) {
+        static u32 s_r16_ticks = 0;
+        if (__builtin_expect((++s_r16_ticks & 0xFFFFu) == 0u, 0)) {
+            if ((s_r16_ticks & 0x3FFFFFu) == 0u) {
+                extern void pal_apt_check(void) __attribute__((weak));
+                if (pal_apt_check) pal_apt_check();
+            }
+            ps1_pump_vblank(cpu);
+        }
         return read_le16(cpu->ram + (phys & PS1_RAM_MASK));
     }
     if (phys >= 0x1F800000u && phys < 0x1F800400u) {
         return read_le16(cpu->scratch + (phys & PS1_SCRATCH_MASK));
     }
     if (phys >= 0x1F801000u && phys < 0x1F803000u) {
+        static u32 s_r16_mmio = 0;
+        if ((++s_r16_mmio & 0x3FFFu) == 0u) {
+            extern void pal_apt_check(void) __attribute__((weak));
+            extern void ps1_pump_audio(Ps1Cpu *cpu);
+            if (pal_apt_check) pal_apt_check();
+            ps1_pump_audio(cpu);
+            ps1_pump_vblank(cpu);
+#if defined(DEBUG_LOG) && (DEBUG_LOG != 0)
+            extern void pal_3ds_log(const char *fmt, ...) __attribute__((weak));
+            if (pal_3ds_log && (s_r16_mmio & 0xFFFFu) == 0u) {
+                pal_3ds_log("[POLL-R16-MMIO] phys=0x%08X pc=0x%08X ra=0x%08X\n", phys, cpu->pc, cpu->r[31]);
+            }
+#endif
+        }
         return (u16)ps1_mmio_read(cpu, phys, 2);
     }
     return 0;

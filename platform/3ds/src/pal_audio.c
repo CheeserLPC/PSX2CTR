@@ -1211,12 +1211,18 @@ void pal_audio_spu_write_reg(u32 addr, u16 val)
             break;
         case 0x1F801D8Cu:
             for (int i = 0; i < 16; i++) {
-                if (val & (1u << i)) voice_key_off(i);
+                if (val & (1u << i)) {
+                    if (val == 0xFFFFu) sVoices[i].keyon_latched = false;
+                    voice_key_off(i);
+                }
             }
             break;
         case 0x1F801D8Eu:
             for (int i = 0; i < 8; i++) {
-                if (val & (1u << i)) voice_key_off(16 + i);
+                if (val & (1u << i)) {
+                    if ((val & 0x00FFu) == 0x00FFu) sVoices[16 + i].keyon_latched = false;
+                    voice_key_off(16 + i);
+                }
             }
             break;
         case 0x1F801D98u:
@@ -1246,6 +1252,11 @@ void pal_audio_spu_write_reg(u32 addr, u16 val)
             sSpuCdMix = (val & 0x0001u) != 0;
             sReverbOn = (val & 0x0080u) != 0;
             sSpuIrqEnabled = (val & 0x0040u) != 0;
+            if ((val & 0x8000u) == 0u) {
+                for (int i = 0; i < SPU_NUM_VOICES; i++) {
+                    sVoices[i].keyon_latched = false;
+                }
+            }
             { static uint16_t pv = 0xFFFFu;
               if (val != pv) { pv = val; AUDIO_TRACE("[SPU] ctrl val=0x%04X cdMix=%d reverb=%d irqEn=%d\n",
                         val, (int)sSpuCdMix, (int)sReverbOn, (int)sSpuIrqEnabled); } }
@@ -1305,7 +1316,8 @@ u16 pal_audio_spu_read_reg(u32 addr)
             u32 reg = addr & 0x0Fu;
             if (reg == 0xCu) {
                 SpuVoice *sv = &sVoices[v];
-                if (sv->active && sv->env_level == 0 &&
+                u32 cnt_idx = (0x1F801DAAu - 0x1F801C00u) >> 1;
+                if ((sSpuRegs[cnt_idx] & 0x8000u) && sv->active && sv->env_level == 0 &&
                     sv->adsr_phase == ADSR_ATTACK && sv->ar < 0x7Fu) {
                     return 1u;
                 }

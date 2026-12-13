@@ -1499,6 +1499,17 @@ static void cd_exec_cmd(Ps1Cpu *cpu, u8 cmd) {
         }
         g_mmio.cd_pending_int2 = 1;
         g_mmio.cd_pending_cmd = cmd;
+        if ((g_mmio.cd_irq_flag & 0x1Fu) == 0u) {
+            u8 pending_cmd = g_mmio.cd_pending_cmd;
+            g_mmio.cd_pending_int2 = 0;
+            g_mmio.cd_resp_pos = 0;
+            g_mmio.cd_resp_len = 1;
+            g_mmio.cd_resp[0] = 0x02u;
+            cd_fire_irq(cpu, 0x02u); /* INT2: complete */
+            if (PS1_HOOK(on_cd_int2)) {
+                PS1_HOOK(on_cd_int2)(cpu, pending_cmd);
+            }
+        }
     }
 }
 
