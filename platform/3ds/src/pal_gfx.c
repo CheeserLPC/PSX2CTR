@@ -186,6 +186,8 @@ static float sPoolInvH = 1.0f / 512.0f;
 static float sFrameStereoSlider = 0.0f;
 static float sStereoScale = 18.0f;
 static float sStereoInvConv = 1.0f / 900.0f;
+static float sInvZ[4096];
+static bool  sInvZReady = false;
 static float sLastPolyDisp = 0.0f;
 static u16   sLastPolySz = 1000u;
 static u16   sLastPolyHp = 240u;
@@ -726,6 +728,11 @@ static void ensure_c3d_init(void)
 
     ensure_tex_hash();
     init_psx5551_lut();
+    if (!sInvZReady) {
+        sInvZReady = true;
+        for (int i = 0; i < 16; i++) sInvZ[i] = 1.0f / 16.0f;
+        for (int i = 16; i < 4096; i++) sInvZ[i] = 1.0f / (float)i;
+    }
 
     const PalConfig *cfg = pal_get_config();
     detect_wide800_support(cfg);
@@ -1440,8 +1447,8 @@ static inline void emit_vbo_vtx_rgba(GfxVtx *dst, float x, float y, u32 rgba, fl
 static inline float compute_stereo_disparity(u16 sz, u16 h_proj)
 {
     float hf    = (h_proj > 0u) ? (float)h_proj : 240.0f;
-    float zf    = (sz > 16u) ? (float)sz : 16.0f;
-    float disp  = sStereoScale * ((hf / zf) - (hf * sStereoInvConv));
+    float inv_z = (sz < 4096u) ? sInvZ[sz] : (1.0f / (float)sz);
+    float disp  = sStereoScale * hf * (inv_z - sStereoInvConv);
     if (disp > 10.0f) disp = 10.0f;
     else if (disp < -10.0f) disp = -10.0f;
     return disp;
@@ -1633,7 +1640,15 @@ static void record_batch_full(int start, int nverts, int target_blend, int targe
     bool sc_on = false;
     u16 sc_l = 0, sc_t = 0, sc_r = 0, sc_b = 0;
     if (use_scissor) {
-        compute_cur_scissor(&sc_on, &sc_l, &sc_t, &sc_r, &sc_b);
+        if (!sScissorDirty) {
+            sc_on = sCachedScOn;
+            sc_l  = sCachedScL;
+            sc_t  = sCachedScT;
+            sc_r  = sCachedScR;
+            sc_b  = sCachedScB;
+        } else {
+            compute_cur_scissor(&sc_on, &sc_l, &sc_t, &sc_r, &sc_b);
+        }
     }
 
     bool state_changed = (sBatchCount == 0) ||
@@ -3382,7 +3397,6 @@ static int render_ot_packet_one(const u32 *pkt, int len)
             } else if (is_tex || is_gouraud) {
                 for (int k = 0; k < nverts; k++) {
                     pz[k] = sLastPolyDisp;
-                    ps1_gte_cache_fallback_depth(raw_sx[k], raw_sy[k], sLastPolySz, sLastPolyHp);
                 }
             }
         }
