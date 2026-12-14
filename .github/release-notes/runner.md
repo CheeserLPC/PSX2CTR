@@ -2,7 +2,7 @@
 
 This release updates the **Universal Runner** (`runner.cia` / `runner.3dsx`, **ABI v1.2**) with major **CD-ROM pacing & `INT2` timing fixes**, **3D stereoscopic rendering performance & state-resync fixes**, **SPU `KOFF` race & texture eviction fixes**, and **Crash Bandicoot (`crash`) OTA hooks repo support**.
 
-> **Note:** No copyrighted game assets, disc images, or lifted game code are included in this release. The **Universal Runner** (`runner.cia` / `runner.3dsx`) and SDK are 100% open-source MIT software. To play a supported game, build its `game.p2c` payload once on PC from your own legally obtained disc dump using that game's PSX2CTR repository (such as [Crash-PSX2CTR](https://github.com/CheeserLPC/Crash-PSX2CTR) or [Spyro-PSX2CTR-N3DS](https://github.com/CheeserLPC/Spyro-PSX2CTR-N3DS)).
+> **Note:** No copyrighted game assets, disc images, or lifted game code are included in this release. The **Universal Runner** (`runner.cia` / `runner.3dsx`) and SDK are 100% open-source MIT software. To play a supported game, build its `game.p2c` payload once on PC from your own legally obtained disc dump using that game's PSX2CTR repository (such as [Crash-PSX2CTR-N3DS](https://github.com/CheeserLPC/Crash-PSX2CTR-N3DS) or [Spyro-PSX2CTR-N3DS](https://github.com/CheeserLPC/Spyro-PSX2CTR-N3DS)).
 
 ---
 
@@ -30,7 +30,7 @@ This release updates the **Universal Runner** (`runner.cia` / `runner.3dsx`, **A
 - **SPU Audio (`pal_audio.c`):**
   - Fixed SPU `KOFF` race condition that caused short sound effects to truncate prematurely.
 - **OTA Updater (`pal_ota.c`):**
-  - Added built-in default OTA repository fallback for `crash` (`CheeserLPC/Crash-PSX2CTR`) alongside `spyro`.
+  - Added built-in default OTA repository fallback for `crash` (`CheeserLPC/Crash-PSX2CTR-N3DS`) alongside `spyro`.
 - **Retained:** Universal Runner 3-way legal split (`game.p2c` + `hooks.p2c`), `800×240` wide 2D mode (`enable_800px_2d`), ABI v1.2 hardware 3D slider (`pal_get_3d_slider`), Hor+ widescreen, 44.1 kHz `ndsp` audio with reverb, MDEC FMV, DualShock, and dual Memory Cards.
 
 ---

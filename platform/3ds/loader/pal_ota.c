@@ -681,7 +681,7 @@ PalOtaResult pal_ota_update_hooks(const char *game_id, const char *game_dir,
         if (strcmp(game_id, "spyro") == 0) {
             snprintf(repo, sizeof(repo), "CheeserLPC/Spyro-PSX2CTR-N3DS");
         } else if (strcmp(game_id, "crash") == 0) {
-            snprintf(repo, sizeof(repo), "CheeserLPC/Crash-PSX2CTR");
+            snprintf(repo, sizeof(repo), "CheeserLPC/Crash-PSX2CTR-N3DS");
         }
     }
 
