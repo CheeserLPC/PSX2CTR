@@ -1,8 +1,8 @@
 # PSX2CTR — PlayStation 1 → New 3DS Static Recompilation SDK & Universal Runner (`v__VERSION__`)
 
-This release updates the **Universal Runner** (`runner.cia` / `runner.3dsx`) with **ABI v1.2**, adding hardware stereoscopic 3D slider access for game hooks, together with the SPU cutscene-audio fix.
+This release updates the **Universal Runner** (`runner.cia` / `runner.3dsx`, **ABI v1.2**) with major **CD-ROM pacing & `INT2` timing fixes**, **3D stereoscopic rendering performance & state-resync fixes**, **SPU `KOFF` race & texture eviction fixes**, and **Crash Bandicoot (`crash`) OTA hooks repo support**.
 
-> **Note:** No copyrighted game assets, disc images, or lifted game code are included in this release. The **Universal Runner** (`runner.cia` / `runner.3dsx`) and SDK are 100% open-source MIT software. To play a supported game, build its `game.p2c` payload once on PC from your own legally obtained disc dump using that game's PSX2CTR repository (such as [Spyro-PSX2CTR-N3DS](https://github.com/CheeserLPC/Spyro-PSX2CTR-N3DS)).
+> **Note:** No copyrighted game assets, disc images, or lifted game code are included in this release. The **Universal Runner** (`runner.cia` / `runner.3dsx`) and SDK are 100% open-source MIT software. To play a supported game, build its `game.p2c` payload once on PC from your own legally obtained disc dump using that game's PSX2CTR repository (such as [Crash-PSX2CTR](https://github.com/CheeserLPC/Crash-PSX2CTR) or [Spyro-PSX2CTR-N3DS](https://github.com/CheeserLPC/Spyro-PSX2CTR-N3DS)).
 
 ---
 
@@ -15,14 +15,23 @@ This release updates the **Universal Runner** (`runner.cia` / `runner.3dsx`) wit
 
 ---
 
-## Highlights
+## Highlights (`v0.1.2-beta` → `v__VERSION__`)
 
-- **800px Wide 2D Mode (`enable_800px_2d`):** Automatically switches the top screen to native `800×240` high-resolution 2D mode whenever the 3D slider is off (on 3DS / New 3DS / New 2DS XL; guarded against Old 2DS), and seamlessly switches back to `400×240` Stereoscopic 3D when the slider is raised.
-- **SPU Non-Looping-Only KON Latch Fix:** Limits the same-cycle KON-over-KOFF latch to non-looping voices, fixing the stuck boot tone while preserving cutscene narration/voice.
-- **ABI v1.2 — Hardware Stereoscopic 3D Slider:** Appended `pal_get_3d_slider` (import index `39`) to `Ps1RunnerApi`, so per-game `hooks.p2c` modules can read the physical 3D slider position and render depth-aware stereoscopic views. Backwards-compatible with ABI v1.0 / v1.1 `game.p2c` payloads.
-- **Stereoscopic 3D rendering support:** Right-eye presentation pass and GTE depth-cache fallback so 3D scenes render correctly in stereo, including 2D-in-3D elements.
-- **SPU KON/KOFF same-cycle priority fix:** Key-on now correctly wins over key-off when both occur in the same SPU register write, so cutscene narration/voice (voice 0) is no longer silenced.
-- **Retained:** Universal Runner 3-way legal split (`game.p2c` + `hooks.p2c`), cryptographically signed OTA updates, PICA200 renderer with Hor+ widescreen, 44.1 kHz `ndsp` audio with reverb, MDEC FMV, DualShock and dual Memory Cards.
+- **CD-ROM Sector Pacing & `INT2` Delivery Fixes (`ps1_mmio.c`, `ps1_mem.c`):**
+  - Paced `CdlReadN` / `CdlReadS` data sectors to authentic 1x/2x cadence (`<= 2` sectors per VBlank) and delivered CD `INT2` cleanly after `INT3` acknowledgement, fixing level-exit and streaming hangs.
+  - Added `r8`/`r16` I/O poll pumps for games polling `0x1F801800` / `0x1F801070`, simplified the 3DS chunk reader to a single-threaded unbuffered path, and tightened APT polling.
+- **Stereoscopic 3D Performance & State-Resync (`pal_gfx.c`, `ps1_gte.c`):**
+  - Replays the right-eye PICA200 command buffer directly via `GPUCMD_AddRawCommands` with a cmdbuf headroom guard and citro3d shadow-state resync, eliminating 3D splash/vertical-line artifacts and boosting stereo 3D framerate.
+  - Optimized the 3D stereo Ordering Table path (inv-Z LUT, skipped fallback depth writes, inline scissor) and shrank the GTE depth cache.
+- **Rendering & Transition Fixes (`pal_gfx.c`):**
+  - Always clears `sTopTarget` on direct-draw frames to prevent stale polygons during screen transitions.
+  - Inset textured rectangle right/bottom UVs by `0.01` texel to prevent texture-atlas edge bleed.
+  - Fixed texture-cache eviction counter tracking to prevent premature VRAM texture eviction.
+- **SPU Audio (`pal_audio.c`):**
+  - Fixed SPU `KOFF` race condition that caused short sound effects to truncate prematurely.
+- **OTA Updater (`pal_ota.c`):**
+  - Added built-in default OTA repository fallback for `crash` (`CheeserLPC/Crash-PSX2CTR`) alongside `spyro`.
+- **Retained:** Universal Runner 3-way legal split (`game.p2c` + `hooks.p2c`), `800×240` wide 2D mode (`enable_800px_2d`), ABI v1.2 hardware 3D slider (`pal_get_3d_slider`), Hor+ widescreen, 44.1 kHz `ndsp` audio with reverb, MDEC FMV, DualShock, and dual Memory Cards.
 
 ---
 

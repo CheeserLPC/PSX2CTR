@@ -23,7 +23,7 @@
 #   FAST_R32_UNITS    := recomp_01 recomp_06    (enable -DPS1_FAST_R32 on listed recomp units)
 #   GAME_CFLAGS       += -DP2C_OVL_LOAD_ADDR=0x800C0000u  (fallback overlay base for split builds)
 #   DEBUG_LOG         := 1                      (logs pal_3ds_log to sdmc:/.../log; auto-tracked)
-#   RUNNER_VERSION    := 0.1.2-beta             (Universal Runner version string for OTA)
+#   RUNNER_VERSION    := 0.1.3-beta             (Universal Runner version string for OTA)
 #   OTA_DEV_PUBKEY    := <64-hex>               (override baked-in Ed25519 OTA public key)
 #   OTA_MANIFEST_URL  := https://...            (override Runner OTA manifest URL)
 
@@ -65,7 +65,7 @@ DEBUG_LOG   ?= 0
 
 ARCH        := -march=armv6k -mtune=mpcore -mfpu=vfp -mfloat-abi=hard -marm
 COMMON_DEF  := -D__3DS__ -DNEW3DS $(if $(filter 1,$(DEBUG_LOG)),-DDEBUG_LOG=1,)
-RUNNER_VERSION   ?= 0.1.2-beta
+RUNNER_VERSION   ?= 0.1.3-beta
 OTA_DEV_PUBKEY   ?=
 OTA_MANIFEST_URL ?=
 
