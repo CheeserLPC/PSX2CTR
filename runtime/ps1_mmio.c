@@ -683,17 +683,9 @@ typedef struct {
 static CdChunkSlot s_cd_chunks[CD_CACHE_SLOTS];
 static u32 s_cd_lru_clock = 0;
 static u32 s_cd_disc_gen = 1u;
-static LightLock  s_cd_io_lock;
-static LightLock  s_cd_cache_lock;
-static LightEvent s_cd_wake;
-static Thread     s_cd_thread = NULL;
-static int        s_cd_sync_inited = 0;
-static volatile int s_cd_pref_quit = 0;
-static volatile u32 s_cd_pref_target_lba = 0;
-static u8 s_cd_pref_stage[CD_CHUNK_SECTORS * 2352u];
 static u8 s_cd_sync_stage[CD_CHUNK_SECTORS * 2352u];
 
-static void cd_chunk_store_locked(u32 base_lba, u32 count, const u8 *src) {
+static void cd_chunk_store(u32 base_lba, u32 count, const u8 *src) {
     int pick = -1;
     u32 oldest = 0xFFFFFFFFu;
     for (int i = 0; i < CD_CACHE_SLOTS; i++) {
@@ -718,92 +710,17 @@ static void cd_chunk_store_locked(u32 base_lba, u32 count, const u8 *src) {
     memcpy(s_cd_chunks[pick].data, src, (size_t)count * 2352u);
 }
 
-static void cd_prefetch_thread(void *arg) {
-    (void)arg;
-    while (!s_cd_pref_quit) {
-        LightEvent_Wait(&s_cd_wake);
-        if (s_cd_pref_quit) break;
-        for (;;) {
-            if (s_cd_pref_quit) break;
-            u32 target = s_cd_pref_target_lba;
-            u32 want_lba = 0;
-            u32 gen = 0;
-            int need = 0;
-
-            LightLock_Lock(&s_cd_cache_lock);
-            gen = s_cd_disc_gen;
-            for (u32 step = 0; step < 2u; step++) {
-                u32 cand = target + step * CD_CHUNK_SECTORS;
-                int found = 0;
-                for (int i = 0; i < CD_CACHE_SLOTS; i++) {
-                    if (s_cd_chunks[i].valid && s_cd_chunks[i].base_lba == cand) {
-                        found = 1;
-                        break;
-                    }
-                }
-                if (!found) {
-                    want_lba = cand;
-                    need = 1;
-                    break;
-                }
-            }
-            LightLock_Unlock(&s_cd_cache_lock);
-
-            if (!need) break;
-
-            u32 sectors_read = 0;
-            LightLock_Lock(&s_cd_io_lock);
-            if (!g_mmio.cd_fp) {
-                int max_d = cd_max_discs();
-                int disc = (g_mmio.cd_disc_num >= 1 && g_mmio.cd_disc_num <= max_d) ? g_mmio.cd_disc_num : 1;
-                char path[128];
-                cd_format_disc_path(path, sizeof(path), disc);
-                g_mmio.cd_fp = fopen(path, "rb");
-                s_cd_file_lba = 0xFFFFFFFFu;
-            }
-            if (g_mmio.cd_fp) {
-                if (want_lba != s_cd_file_lba) {
-                    long long off = (long long)want_lba * 2352LL;
-                    fseek(g_mmio.cd_fp, (long)off, SEEK_SET);
-                }
-                size_t got = fread(s_cd_pref_stage, 2352, CD_CHUNK_SECTORS, g_mmio.cd_fp);
-                sectors_read = (u32)got;
-                if (sectors_read > 0u) {
-                    s_cd_file_lba = want_lba + sectors_read;
-                } else {
-                    s_cd_file_lba = 0xFFFFFFFFu;
-                }
-            }
-            LightLock_Unlock(&s_cd_io_lock);
-
-            if (sectors_read == 0u) break;
-
-            LightLock_Lock(&s_cd_cache_lock);
-            if (s_cd_disc_gen == gen) {
-                cd_chunk_store_locked(want_lba, sectors_read, s_cd_pref_stage);
-            }
-            LightLock_Unlock(&s_cd_cache_lock);
-
-            if (sectors_read < CD_CHUNK_SECTORS) break;
-        }
+static void cd_open_disc_fp(int disc_num, char *path_out, size_t path_sz) {
+    char local_path[128];
+    char *p = path_out ? path_out : local_path;
+    size_t psz = path_out ? path_sz : sizeof(local_path);
+    cd_format_disc_path(p, psz, disc_num);
+    g_mmio.cd_fp = fopen(p, "rb");
+    if (g_mmio.cd_fp) {
+        /* Unbuffered stdio: we already read 32-sector (75 KB) chunks into s_cd_chunks */
+        setvbuf(g_mmio.cd_fp, NULL, _IONBF, 0);
     }
-}
-
-static void cd_ensure_sync_init(void) {
-    if (s_cd_sync_inited) return;
-    s_cd_sync_inited = 1;
-    LightLock_Init(&s_cd_io_lock);
-    LightLock_Init(&s_cd_cache_lock);
-    LightEvent_Init(&s_cd_wake, RESET_ONESHOT);
-    s32 prio = 0x30;
-    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-    s32 pref_prio = prio + 1;
-    if (pref_prio > 0x3F) pref_prio = 0x3F;
-    if (pref_prio < 0x18) pref_prio = 0x30;
-    s_cd_thread = threadCreate(cd_prefetch_thread, NULL, 16 * 1024, pref_prio, 1, false);
-    if (!s_cd_thread) {
-        s_cd_thread = threadCreate(cd_prefetch_thread, NULL, 16 * 1024, pref_prio, -1, false);
-    }
+    s_cd_file_lba = 0xFFFFFFFFu;
 }
 #endif
 
@@ -812,15 +729,11 @@ void ps1_cd_set_disc(int disc_num) {
         return;
     }
 #ifdef __3DS__
-    cd_ensure_sync_init();
-    LightLock_Lock(&s_cd_cache_lock);
     s_cd_disc_gen++;
     for (int i = 0; i < CD_CACHE_SLOTS; i++) {
         s_cd_chunks[i].valid = 0;
     }
-    LightLock_Unlock(&s_cd_cache_lock);
 
-    LightLock_Lock(&s_cd_io_lock);
     if (g_mmio.cd_fp) {
         fclose(g_mmio.cd_fp);
         g_mmio.cd_fp = NULL;
@@ -834,10 +747,8 @@ void ps1_cd_set_disc(int disc_num) {
     s_cd_toc_disc = -1;
     g_mmio.cd_disc_num = disc_num;
     char path[128];
-    cd_format_disc_path(path, sizeof(path), disc_num);
-    g_mmio.cd_fp = fopen(path, "rb");
+    cd_open_disc_fp(disc_num, path, sizeof(path));
     int opened = (g_mmio.cd_fp != NULL);
-    LightLock_Unlock(&s_cd_io_lock);
     pal_3ds_log("[CD] Switched to %s (%s)\n", path, opened ? "ok" : "missing");
 #else
     if (g_mmio.cd_fp) {
@@ -969,13 +880,7 @@ int ps1_cd_swap_disc(int target_disc, int shell_open_polls) {
 static int cd_read_next_sector(Ps1Cpu *cpu) {
     u32 cur_lba = g_mmio.cd_lba;
 #ifdef __3DS__
-    cd_ensure_sync_init();
     int hit_slot = -1;
-    u32 gen = 0;
-    int wake = 0;
-
-    LightLock_Lock(&s_cd_cache_lock);
-    gen = s_cd_disc_gen;
     for (int i = 0; i < CD_CACHE_SLOTS; i++) {
         if (s_cd_chunks[i].valid &&
             cur_lba >= s_cd_chunks[i].base_lba &&
@@ -989,42 +894,16 @@ static int cd_read_next_sector(Ps1Cpu *cpu) {
         memcpy(g_mmio.cd_sector,
                s_cd_chunks[hit_slot].data + (size_t)(cur_lba - s_cd_chunks[hit_slot].base_lba) * 2352u,
                2352u);
-        u32 next_chunk = ((cur_lba / CD_CHUNK_SECTORS) + 1u) * CD_CHUNK_SECTORS;
-        s_cd_pref_target_lba = next_chunk;
-        for (u32 step = 0; step < 2u; step++) {
-            u32 cand = next_chunk + step * CD_CHUNK_SECTORS;
-            int found = 0;
-            for (int i = 0; i < CD_CACHE_SLOTS; i++) {
-                if (s_cd_chunks[i].valid && s_cd_chunks[i].base_lba == cand) {
-                    found = 1;
-                    break;
-                }
-            }
-            if (!found) {
-                wake = 1;
-                break;
-            }
-        }
-    }
-    LightLock_Unlock(&s_cd_cache_lock);
-
-    if (hit_slot >= 0) {
-        if (wake) {
-            LightEvent_Signal(&s_cd_wake);
-        }
     } else {
         u32 chunk_base = (cur_lba / CD_CHUNK_SECTORS) * CD_CHUNK_SECTORS;
         u32 got = 0;
         int open_failed = 0;
         char fail_path[128];
 
-        LightLock_Lock(&s_cd_io_lock);
         if (!g_mmio.cd_fp) {
             int max_d = cd_max_discs();
             int disc = (g_mmio.cd_disc_num >= 1 && g_mmio.cd_disc_num <= max_d) ? g_mmio.cd_disc_num : 1;
-            cd_format_disc_path(fail_path, sizeof(fail_path), disc);
-            g_mmio.cd_fp = fopen(fail_path, "rb");
-            s_cd_file_lba = 0xFFFFFFFFu;
+            cd_open_disc_fp(disc, fail_path, sizeof(fail_path));
             if (!g_mmio.cd_fp) {
                 open_failed = 1;
             }
@@ -1032,13 +911,22 @@ static int cd_read_next_sector(Ps1Cpu *cpu) {
         if (g_mmio.cd_fp) {
             if (chunk_base != s_cd_file_lba) {
                 long long off = (long long)chunk_base * 2352LL;
-                fseek(g_mmio.cd_fp, (long)off, SEEK_SET);
+                if (fseek(g_mmio.cd_fp, (long)off, SEEK_SET) != 0) {
+                    clearerr(g_mmio.cd_fp);
+                    fseek(g_mmio.cd_fp, (long)off, SEEK_SET);
+                }
             }
-            got = (u32)fread(s_cd_sync_stage, 2352, CD_CHUNK_SECTORS, g_mmio.cd_fp);
-#ifdef __3DS__
+            size_t got_bytes = fread(s_cd_sync_stage, 1, CD_CHUNK_SECTORS * 2352u, g_mmio.cd_fp);
+            got = (u32)(got_bytes / 2352u);
+            if (got == 0u) {
+                clearerr(g_mmio.cd_fp);
+                long long off = (long long)chunk_base * 2352LL;
+                fseek(g_mmio.cd_fp, (long)off, SEEK_SET);
+                got_bytes = fread(s_cd_sync_stage, 1, CD_CHUNK_SECTORS * 2352u, g_mmio.cd_fp);
+                got = (u32)(got_bytes / 2352u);
+            }
             pal_bottom_ui_tick();
-#endif
-            if (got > 0u) {
+            if (got == CD_CHUNK_SECTORS && got_bytes == CD_CHUNK_SECTORS * 2352u) {
                 s_cd_file_lba = chunk_base + got;
             } else {
                 s_cd_file_lba = 0xFFFFFFFFu;
@@ -1046,7 +934,6 @@ static int cd_read_next_sector(Ps1Cpu *cpu) {
         } else {
             s_cd_file_lba = 0xFFFFFFFFu;
         }
-        LightLock_Unlock(&s_cd_io_lock);
 
         if (open_failed) {
             pal_3ds_log("[CD] Failed to open %s\n", fail_path);
@@ -1059,13 +946,9 @@ static int cd_read_next_sector(Ps1Cpu *cpu) {
             memset(g_mmio.cd_sector, 0, 2352);
         }
 
-        LightLock_Lock(&s_cd_cache_lock);
-        if (got > 0u && s_cd_disc_gen == gen) {
-            cd_chunk_store_locked(chunk_base, got, s_cd_sync_stage);
+        if (got > 0u) {
+            cd_chunk_store(chunk_base, got, s_cd_sync_stage);
         }
-        s_cd_pref_target_lba = chunk_base + CD_CHUNK_SECTORS;
-        LightLock_Unlock(&s_cd_cache_lock);
-        LightEvent_Signal(&s_cd_wake);
     }
 #else
     if (!g_mmio.cd_fp) {
@@ -1183,15 +1066,10 @@ void ps1_cd_tick(Ps1Cpu *cpu) {
             g_mmio.cd_mode = 0;
             /* Read raw 2352-byte CDDA sector directly */
 #ifdef __3DS__
-            cd_ensure_sync_init();
-            LightLock_Lock(&s_cd_io_lock);
             if (!g_mmio.cd_fp) {
                 int max_d = cd_max_discs();
                 int disc = (g_mmio.cd_disc_num >= 1 && g_mmio.cd_disc_num <= max_d) ? g_mmio.cd_disc_num : 1;
-                char path[128];
-                cd_format_disc_path(path, sizeof(path), disc);
-                g_mmio.cd_fp = fopen(path, "rb");
-                s_cd_file_lba = 0xFFFFFFFFu;
+                cd_open_disc_fp(disc, NULL, 0);
             }
             size_t got = 0;
             if (g_mmio.cd_fp) {
@@ -1201,7 +1079,6 @@ void ps1_cd_tick(Ps1Cpu *cpu) {
                 got = fread(g_mmio.cd_sector, 1, 2352, g_mmio.cd_fp);
                 s_cd_file_lba = (got == 2352u) ? (cur_lba + 1u) : 0xFFFFFFFFu;
             }
-            LightLock_Unlock(&s_cd_io_lock);
 #else
             size_t got = 0;
             if (g_mmio.cd_fp) {
@@ -1264,9 +1141,11 @@ void ps1_cd_tick(Ps1Cpu *cpu) {
             }
         }
     } else {
+        /* Pace non-XA data reads to match real PS1 1x/2x cadence (<=2 sectors/VBlank)
+         * so streaming pagers that poll in-RAM sentinels between pages always run
+         * before a subsequent page completes and overwrites packed source buffers. */
         bool is_xa = (g_mmio.cd_mode & 0x40u) != 0u;
-        int target_data = is_xa ? ((g_mmio.cd_mode & 0x80u) ? 2 : 1)
-                                : ((g_mmio.cd_mode & 0x80u) ? 16 : 8);
+        int target_data = (g_mmio.cd_mode & 0x80u) ? 2 : 1;
         int data_sent = 0;
         int xa_sent = 0;
         int max_iters = is_xa ? 6 : target_data;

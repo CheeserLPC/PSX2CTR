@@ -111,10 +111,8 @@ u16 ps1_r16(Ps1Cpu *cpu, u32 addr) {
     if (__builtin_expect(phys < 0x00800000u, 1)) {
         static u32 s_r16_ticks = 0;
         if (__builtin_expect((++s_r16_ticks & 0xFFFFu) == 0u, 0)) {
-            if ((s_r16_ticks & 0x3FFFFFu) == 0u) {
-                extern void pal_apt_check(void) __attribute__((weak));
-                if (pal_apt_check) pal_apt_check();
-            }
+            extern void pal_apt_check(void) __attribute__((weak));
+            if (pal_apt_check) pal_apt_check();
             ps1_pump_vblank(cpu);
         }
         return read_le16(cpu->ram + (phys & PS1_RAM_MASK));
@@ -130,12 +128,6 @@ u16 ps1_r16(Ps1Cpu *cpu, u32 addr) {
             if (pal_apt_check) pal_apt_check();
             ps1_pump_audio(cpu);
             ps1_pump_vblank(cpu);
-#if defined(DEBUG_LOG) && (DEBUG_LOG != 0)
-            extern void pal_3ds_log(const char *fmt, ...) __attribute__((weak));
-            if (pal_3ds_log && (s_r16_mmio & 0xFFFFu) == 0u) {
-                pal_3ds_log("[POLL-R16-MMIO] phys=0x%08X pc=0x%08X ra=0x%08X\n", phys, cpu->pc, cpu->r[31]);
-            }
-#endif
         }
         return (u16)ps1_mmio_read(cpu, phys, 2);
     }
@@ -159,7 +151,7 @@ u32 ps1_r32(Ps1Cpu *cpu, u32 addr) {
             int is_idle = s_has_idle_hook ? PS1_HOOK(is_idle_thread)(g_ps1_cur_thread) : 0;
             u32 vbl_mask = s_has_vsync_hook ? 0xFFFFFu : 0xFFFFu;
             if (is_idle || (s_r32_ticks & vbl_mask) == 0u) {
-                if ((s_r32_ticks & 0x3FFFFFu) == 0u) {
+                if ((s_r32_ticks & 0xFFFFu) == 0u) {
                     extern void pal_apt_check(void) __attribute__((weak));
                     if (pal_apt_check) pal_apt_check();
                 }
