@@ -537,6 +537,7 @@ class MipsLifter:
         intra_addr_regs: dict[int, tuple[int, int, str]] = {}
         ra_targets: set[int] = set()
         saved_ra_regs: set[int] = set()
+        computed_jr_ra: set[int] = set()
         for addr in range(fstart, fend, 4):
             w = self.rd32(addr)
             op, rs, rt, rd, sa, fn, imm, target = decode_fields(w)
@@ -566,9 +567,9 @@ class MipsLifter:
                     intra_addr_regs[rd] = (intra_addr_regs[rs][0], addr, "add")
                 elif rt in intra_addr_regs and addr - intra_addr_regs[rt][1] <= 32:
                     intra_addr_regs[rd] = (intra_addr_regs[rt][0], addr, "add")
-            elif op == 0 and fn == 8 and rs != 31:  # jr rs (non-$ra)
+            elif op == 0 and fn == 8:  # jr rs
                 base = addr + 8
-                if base in inline_bases and base < fend:
+                if rs != 31 and base in inline_bases and base < fend:
                     # Inline jump table right after jr+delay: scan forward for `j` targets > base
                     j_targets = []
                     scan_end = min(fend, base + 128)
@@ -585,12 +586,16 @@ class MipsLifter:
                                 switch_set.add(ta)
                 if rs in intra_addr_regs and addr - intra_addr_regs[rs][1] <= 32:
                     cbase, _, ckind = intra_addr_regs[rs]
-                    if ckind == "sub" and base <= cbase < fend and (cbase - base) <= 512:
+                    if ckind == "sub" and base <= cbase < fend and (cbase - base) <= 1024:
+                        if rs == 31:
+                            computed_jr_ra.add(addr)
                         for ta in range(base, cbase + 4, 4):
                             if not (ta > fstart and is_branch_or_jump(self.rd32(ta - 4))):
                                 switch_set.add(ta)
                     elif ckind == "add" and base <= cbase < fend:
-                        scan_end = min(fend, cbase + 512)
+                        if rs == 31:
+                            computed_jr_ra.add(addr)
+                        scan_end = min(fend, cbase + 1024)
                         for ta in range(cbase, scan_end, 4):
                             if not (ta > fstart and is_branch_or_jump(self.rd32(ta - 4))):
                                 switch_set.add(ta)
@@ -651,7 +656,7 @@ class MipsLifter:
                     else:
                         lines.append(f"    ps1_call_indirect(cpu, 0x{t:08X}u);")
                 elif op == 0 and fn == 8:  # jr
-                    if rs == 31 or (rs in saved_ra_regs and not switch_targets):
+                    if (rs == 31 and addr not in computed_jr_ra) or (rs in saved_ra_regs and not switch_targets):
                         lines.append(f"    {delay_c}")
                         lines.append("    return;")
                     else:
